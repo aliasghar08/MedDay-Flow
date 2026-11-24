@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'package:flutter/services.dart';
+import 'package:medday_flow/models/care_circle_model.dart';
+import 'package:medday_flow/providers/care_circle_provider.dart';
 import 'package:medday_flow/providers/auth_provider.dart' as app_auth;
 import 'package:medday_flow/providers/medication_provider.dart';
 import 'package:medday_flow/providers/task_provider.dart';
@@ -53,6 +55,11 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
       if (authProvider.user != null) {
         final taskProv = context.read<TaskProvider>();
         final medProv = context.read<MedicationProvider>();
+        final circleProv = context.read<CareCircleProvider>();
+        circleProv.initialize(
+          authProvider.user!.uid,
+          authProvider.user!.displayName ?? authProvider.user!.email?.split('@').first ?? 'Family Member',
+        );
         await taskProv.fetchTasks(authProvider.user!);
         if (!mounted) return;
         await medProv.loadMedications(authProvider.user!.uid);
@@ -682,6 +689,133 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
     );
   }
 
+  /// Banner shown when viewing a dependent or monitored member profile
+  Widget _buildProfileContextBanner(
+    CareCircleProvider circleProv,
+    MedicationProvider medProv,
+  ) {
+    if (circleProv.activeProfile.isSelf) {
+      return const SizedBox.shrink();
+    }
+
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isReadOnly = circleProv.activeProfile.isReadOnly;
+    final accent = isReadOnly ? Colors.amber.shade700 : const Color(0xFF10B981);
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: isDark ? 0.15 : 0.1),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: accent.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            isReadOnly ? Icons.visibility_rounded : Icons.switch_account_rounded,
+            color: accent,
+            size: 20,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  isReadOnly ? 'CAREGIVER MODE · READ ONLY' : 'DEPENDENT PROFILE ACTIVE',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 0.8,
+                    color: accent,
+                  ),
+                ),
+                Text(
+                  'Viewing ${circleProv.activeProfile.displayName}\'s schedule',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                ),
+              ],
+            ),
+          ),
+          TactilePressScale(
+            onTap: () {
+              const self = ActiveProfileContext.self();
+              circleProv.switchProfile(self, medProv);
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: accent,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Text(
+                'Back to Me',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// In-app banner alerting caregivers of an overdue dose on a monitored family member
+  Widget _buildMissedDoseAlertBanner(CareCircleProvider circleProv) {
+    if (circleProv.recentMissedDoseAlerts.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final alert = circleProv.recentMissedDoseAlerts.first;
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.red.shade50.withValues(alpha: isDark ? 0.15 : 0.9),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.redAccent.withValues(alpha: 0.4)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.warning_amber_rounded, color: Colors.redAccent, size: 22),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Missed Dose: ${alert.patientName}',
+                  style: const TextStyle(
+                    color: Colors.redAccent,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                  ),
+                ),
+                Text(
+                  '${alert.medicationName} is >30m overdue',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: isDark ? Colors.white70 : Colors.black87,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.close_rounded, size: 18),
+            onPressed: () => circleProv.dismissAlert(alert.deduplicationKey),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// Compact, dismissible smart banner suggesting adaptive schedule/cutoff changes
   Widget _buildSmartInsightBanner(MedicationProvider medProvider) {
     if (!medProvider.isPersonalizationEnabled) {
@@ -1188,6 +1322,7 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
     final authProvider = context.watch<app_auth.AuthProvider>();
     final taskProvider = context.watch<TaskProvider>();
     final medProvider = context.watch<MedicationProvider>();
+    final circleProvider = context.watch<CareCircleProvider>();
     final user = authProvider.user;
 
     return Scaffold(
@@ -1260,6 +1395,8 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
                     SliverToBoxAdapter(
                       child: StaggeredColumn(
                         children: [
+                          _buildProfileContextBanner(circleProvider, medProvider),
+                          _buildMissedDoseAlertBanner(circleProvider),
                           _buildSummaryHeroCard(taskProvider, medProvider),
                           _buildDueNextQuickLogCard(medProvider),
                           _buildSmartInsightBanner(medProvider),

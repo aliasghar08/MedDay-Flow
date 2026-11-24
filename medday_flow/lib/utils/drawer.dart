@@ -1,4 +1,5 @@
 import 'package:medday_flow/providers/auth_provider.dart' as app_auth;
+import 'package:medday_flow/providers/care_circle_provider.dart';
 import 'package:medday_flow/providers/medication_provider.dart';
 import 'package:medday_flow/providers/task_provider.dart';
 import 'package:medday_flow/screens/login.dart';
@@ -299,6 +300,7 @@ class _MyDrawerState extends State<MyDrawer> {
       if (mounted) {
         context.read<TaskProvider>().clearTasks();
         context.read<MedicationProvider>().reset();
+        context.read<CareCircleProvider>().reset();
         Navigator.pop(context); // Close the drawer
         Navigator.pushReplacement(
           context,

@@ -5,6 +5,7 @@ import 'package:medday_flow/providers/auth_provider.dart' as app_auth;
 import 'package:medday_flow/providers/medication_provider.dart';
 import 'package:medday_flow/providers/task_provider.dart';
 import 'package:medday_flow/providers/theme_provider.dart';
+import 'package:medday_flow/providers/care_circle_provider.dart';
 import 'package:medday_flow/providers/settings_provider.dart';
 import 'package:medday_flow/providers/sync_provider.dart';
 import 'package:medday_flow/services/native_preferences_service.dart';
@@ -309,6 +310,7 @@ class _MyAppBody extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => SettingsProvider()),
         ChangeNotifierProvider(create: (_) => MedicationProvider()),
         ChangeNotifierProvider(create: (_) => SyncProvider()),
+        ChangeNotifierProvider(create: (_) => CareCircleProvider()),
       ],
       child: Consumer<ThemeProvider>(
         builder: (context, themeProvider, _) {

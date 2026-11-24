@@ -155,27 +155,29 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
             tooltip: 'Export Medical PDF Report',
             onPressed: () => _exportPdf(schedule),
           ),
-          IconButton(
-            icon: const Icon(Icons.edit_rounded),
-            tooltip: 'Edit Medication',
-            onPressed: () async {
-              await Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => AddMedicationPage(
-                    existingMedication: widget.medication,
-                    existingSchedule: schedule,
+          if (!medProvider.isCurrentProfileReadOnly) ...[
+            IconButton(
+              icon: const Icon(Icons.edit_rounded),
+              tooltip: 'Edit Medication',
+              onPressed: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => AddMedicationPage(
+                      existingMedication: widget.medication,
+                      existingSchedule: schedule,
+                    ),
                   ),
-                ),
-              );
-              _loadIntakeHistory();
-            },
-          ),
-          IconButton(
-            icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
-            tooltip: 'Delete',
-            onPressed: () => _confirmDelete(medProvider),
-          ),
+                );
+                _loadIntakeHistory();
+              },
+            ),
+            IconButton(
+              icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
+              tooltip: 'Delete',
+              onPressed: () => _confirmDelete(medProvider),
+            ),
+          ],
         ],
         bottom: TabBar(
           controller: _tabController,

@@ -5,6 +5,7 @@ import 'package:medday_flow/utils/medication_model/frequency_and_dosage.dart';
 import 'package:medday_flow/utils/medication_model/medication_intake.dart';
 import 'package:medday_flow/utils/medication_model/medication_model.dart';
 import 'package:medday_flow/utils/medication_model/medication_schedule_model.dart';
+import 'package:medday_flow/models/care_circle_model.dart';
 import 'package:medday_flow/services/sync/sync_manager.dart';
 import 'package:medday_flow/services/personalization_service.dart';
 import 'package:medday_flow/services/analytics_service.dart';
@@ -44,6 +45,9 @@ class MedicationProvider extends ChangeNotifier {
   final Map<String, MedicationIntake> _rawRecordedIntakes = {};
   bool _hasBackfilled = false;
 
+  // Active Family & Caregiver Profile Context
+  ActiveProfileContext _activeProfile = const ActiveProfileContext.self();
+
   // Personalization state
   bool _isPersonalizationEnabled = true;
   ReminderShiftSuggestion? _activeReminderShiftSuggestion;
@@ -69,6 +73,10 @@ class MedicationProvider extends ChangeNotifier {
   bool get isLoading => _isLoading;
   bool get isInitialLoading => _isInitialLoading;
   String? get errorMessage => _errorMessage;
+
+  // Active Profile Getters
+  ActiveProfileContext get activeProfile => _activeProfile;
+  bool get isCurrentProfileReadOnly => _activeProfile.isReadOnly;
 
   // Personalization Getters
   bool get isPersonalizationEnabled => _isPersonalizationEnabled;
@@ -210,6 +218,47 @@ class MedicationProvider extends ChangeNotifier {
     }
   }
 
+  /// Document reference root for current active profile
+  DocumentReference<Map<String, dynamic>> _getTargetRootDoc() {
+    if (_activeProfile.isDependent && _activeProfile.profileId != null) {
+      return _firestore
+          .collection('users')
+          .doc(_userId)
+          .collection('dependents')
+          .doc(_activeProfile.profileId!);
+    } else if (_activeProfile.isMonitoredMember && _activeProfile.profileId != null) {
+      return _firestore.collection('users').doc(_activeProfile.profileId!);
+    } else {
+      return _firestore.collection('users').doc(_userId);
+    }
+  }
+
+  /// Switches active profile context and reloads medications
+  Future<void> switchProfileContext(ActiveProfileContext profile) async {
+    _activeProfile = profile;
+    _initialLoadingTimeout?.cancel();
+    _medicationsSubscription?.cancel();
+    _schedulesSubscription?.cancel();
+    for (var sub in _intakesSubscriptions.values) {
+      sub.cancel();
+    }
+    _intakesSubscriptions.clear();
+    _rawRecordedIntakes.clear();
+    _rawSchedulesDocs.clear();
+    _medications = [];
+    _schedules = [];
+    _selectedDateIntakes = [];
+    _hasReceivedMedicationsSnapshot = false;
+    _hasReceivedSchedulesSnapshot = false;
+    _isInitialLoading = true;
+    _isLoading = true;
+    notifyListeners();
+
+    if (_userId != null) {
+      await loadMedications(_userId!);
+    }
+  }
+
   /// Initialize and load all medication data for a user
   Future<void> loadMedications(String userId) async {
     _userId = userId;
@@ -234,17 +283,28 @@ class MedicationProvider extends ChangeNotifier {
       _medicationsSubscription?.cancel();
       _schedulesSubscription?.cancel();
 
+      final targetRoot = _getTargetRootDoc();
+
       // 1. Fetch medications via stream
-      _medicationsSubscription = _firestore
-          .collection('users')
-          .doc(userId)
+      _medicationsSubscription = targetRoot
           .collection('medications')
           .snapshots()
           .listen((snapshot) {
-            _medications =
-                snapshot.docs.map((doc) {
-                  return Medication.fromMap(doc.data(), doc.id);
-                }).toList();
+            var loaded = snapshot.docs.map((doc) {
+              return Medication.fromMap(doc.data(), doc.id);
+            }).toList();
+
+            // Filter for monitored members by allowed scope
+            if (_activeProfile.isMonitoredMember &&
+                _activeProfile.sharingScope != null &&
+                !_activeProfile.sharingScope!.isAllMedications) {
+              loaded = loaded
+                  .where((m) => _activeProfile.sharingScope!
+                      .isMedicationAllowed(m.medicationId))
+                  .toList();
+            }
+
+            _medications = loaded;
             _hasReceivedMedicationsSnapshot = true;
             _rebuildSchedulesAndIntakes();
             _checkInitialLoadingComplete();
@@ -255,9 +315,7 @@ class MedicationProvider extends ChangeNotifier {
           });
 
       // 2. Fetch schedules via stream
-      _schedulesSubscription = _firestore
-          .collection('users')
-          .doc(userId)
+      _schedulesSubscription = targetRoot
           .collection('schedules')
           .snapshots()
           .listen((snapshot) {
@@ -310,7 +368,7 @@ class MedicationProvider extends ChangeNotifier {
   }
 
   Future<void> _backfillMissedIntakes() async {
-    if (_userId == null) return;
+    if (_userId == null || isCurrentProfileReadOnly) return;
     final now = DateTime.now();
 
     // Backfill up to 3 days in the past to catch any missed days the user didn't open the app
@@ -323,9 +381,7 @@ class MedicationProvider extends ChangeNotifier {
         final generated = schedule.generateIntakesForDate(pastLogicalDate);
         for (final intake in generated) {
           if (intake.isOverdue(now)) {
-            final docRef = _firestore
-                .collection('users')
-                .doc(_userId)
+            final docRef = _getTargetRootDoc()
                 .collection('medications')
                 .doc(schedule.medication.medicationId)
                 .collection('intakes')
@@ -389,9 +445,7 @@ class MedicationProvider extends ChangeNotifier {
     _rawRecordedIntakes.clear();
 
     for (final medication in _medications) {
-      _intakesSubscriptions[medication.medicationId] = _firestore
-          .collection('users')
-          .doc(_userId)
+      _intakesSubscriptions[medication.medicationId] = _getTargetRootDoc()
           .collection('medications')
           .doc(medication.medicationId)
           .collection('intakes')
@@ -507,10 +561,8 @@ class MedicationProvider extends ChangeNotifier {
   }
 
   Future<void> _autoMarkMissedInFirestore(MedicationIntake intake) async {
-    if (_userId == null) return;
-    final docRef = _firestore
-        .collection('users')
-        .doc(_userId)
+    if (_userId == null || isCurrentProfileReadOnly) return;
+    final docRef = _getTargetRootDoc()
         .collection('medications')
         .doc(intake.schedule.medication.medicationId)
         .collection('intakes')
@@ -560,6 +612,10 @@ class MedicationProvider extends ChangeNotifier {
     String? notes,
   }) async {
     if (_userId == null) return;
+    if (isCurrentProfileReadOnly) {
+      debugPrint('⚠️ Cannot mark intake in read-only caregiver view');
+      return;
+    }
 
     MedicationIntake updated;
     if (status == IntakeStatus.taken) {
@@ -590,11 +646,9 @@ class MedicationProvider extends ChangeNotifier {
     }
     notifyListeners();
 
-    // Persist to Firestore: users/{userId}/medications/{medId}/intakes/{intakeId}
+    // Persist to Firestore: targetDoc/medications/{medId}/intakes/{intakeId}
     try {
-      final docRef = _firestore
-          .collection('users')
-          .doc(_userId)
+      final docRef = _getTargetRootDoc()
           .collection('medications')
           .doc(intake.schedule.medication.medicationId)
           .collection('intakes')
@@ -630,12 +684,16 @@ class MedicationProvider extends ChangeNotifier {
     required MedicationSchedule schedule,
   }) async {
     if (_userId == null) return;
+    if (isCurrentProfileReadOnly) {
+      debugPrint('⚠️ Cannot save medication in read-only caregiver view');
+      return;
+    }
 
     _isLoading = true;
     notifyListeners();
 
     try {
-      final userDoc = _firestore.collection('users').doc(_userId);
+      final userDoc = _getTargetRootDoc();
 
       // 1. Save medication document
       final medRef = userDoc
@@ -681,12 +739,16 @@ class MedicationProvider extends ChangeNotifier {
   /// Delete a medication, its schedules, intakes, and scheduled alarms
   Future<void> deleteMedication(String medicationId) async {
     if (_userId == null) return;
+    if (isCurrentProfileReadOnly) {
+      debugPrint('⚠️ Cannot delete medication in read-only caregiver view');
+      return;
+    }
 
     _isLoading = true;
     notifyListeners();
 
     try {
-      final userDoc = _firestore.collection('users').doc(_userId);
+      final userDoc = _getTargetRootDoc();
 
       // 1. Cancel alarms for all intakes belonging to this medication
       final schedulesToDelete =
@@ -736,6 +798,10 @@ class MedicationProvider extends ChangeNotifier {
   /// Toggle medication active status and immediately re-trigger card/intake generation
   Future<void> toggleMedicationActive(String medicationId, bool isActive) async {
     if (_userId == null) return;
+    if (isCurrentProfileReadOnly) {
+      debugPrint('⚠️ Cannot toggle medication active status in read-only caregiver view');
+      return;
+    }
     final medIdx = _medications.indexWhere((m) => m.medicationId == medicationId);
     if (medIdx < 0) return;
 
@@ -1098,6 +1164,7 @@ class MedicationProvider extends ChangeNotifier {
     _isLoading = false;
     _isInitialLoading = true;
     _userId = null;
+    _activeProfile = const ActiveProfileContext.self();
     _stopPeriodicTimers();
     notifyListeners();
   }

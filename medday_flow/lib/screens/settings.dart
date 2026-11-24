@@ -6,6 +6,8 @@ import 'package:medday_flow/services/personalization_service.dart';
 import 'package:medday_flow/utils/alarm_helper.dart';
 import 'package:medday_flow/utils/native_permission_service.dart';
 import 'package:medday_flow/utils/passkey_auth_service.dart';
+import 'package:medday_flow/providers/care_circle_provider.dart';
+import 'package:medday_flow/screens/care_circle_page.dart';
 import 'package:medday_flow/screens/sync_integrations_page.dart';
 import 'package:medday_flow/screens/legal_view.dart';
 import 'package:medday_flow/widgets/ad_banner_widget.dart';
@@ -166,6 +168,7 @@ class _SettingsPageState extends State<SettingsPage> {
         if (context.mounted) {
           context.read<TaskProvider>().clearTasks();
           context.read<MedicationProvider>().reset();
+          context.read<CareCircleProvider>().reset();
           Navigator.of(context).pushNamedAndRemoveUntil('/login', (route) => false);
         }
       } catch (e) {
@@ -682,6 +685,48 @@ class _SettingsPageState extends State<SettingsPage> {
                       },
                     ),
                   ],
+                ),
+
+                // ── 4. Family & Caregiver Circle ────────────────────────────
+                _buildSectionHeader('FAMILY & CAREGIVER CIRCLE'),
+                Consumer<CareCircleProvider>(
+                  builder: (context, circleProv, _) {
+                    final memberCount = circleProv.totalCircleMembers;
+                    final subtitle = memberCount > 0
+                        ? '$memberCount connected members & dependents'
+                        : 'Share schedule & monitor family members';
+
+                    return _buildSettingsCard(
+                      isDark: isDark,
+                      children: [
+                        ListTile(
+                          leading: Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF10B981).withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: const Icon(Icons.family_restroom_rounded, color: Color(0xFF10B981), size: 20),
+                          ),
+                          title: const Text('Family & Caregiver Circle', style: TextStyle(fontWeight: FontWeight.w600)),
+                          subtitle: Text(
+                            subtitle,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: isDark ? Colors.white60 : Colors.black54,
+                            ),
+                          ),
+                          trailing: const Icon(Icons.chevron_right, size: 20),
+                          onTap: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(builder: (_) => const CareCirclePage()),
+                            );
+                          },
+                        ),
+                      ],
+                    );
+                  },
                 ),
 
                 // ── 4. Security & Passkeys ──────────────────────────────────

@@ -1,4 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:medday_flow/models/care_circle_model.dart';
+import 'package:medday_flow/providers/care_circle_provider.dart';
+import 'package:medday_flow/screens/care_circle_page.dart';
 import 'package:medday_flow/providers/auth_provider.dart' as app_auth;
 import 'package:medday_flow/providers/medication_provider.dart';
 import 'package:medday_flow/screens/add_medication_page.dart';
@@ -63,6 +66,7 @@ class _MedicationListPageState extends State<MedicationListPage>
   @override
   Widget build(BuildContext context) {
     final medProvider = context.watch<MedicationProvider>();
+    final circleProvider = context.watch<CareCircleProvider>();
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
@@ -88,6 +92,12 @@ class _MedicationListPageState extends State<MedicationListPage>
             icon: const Icon(Icons.add_rounded),
             tooltip: 'Add Medication',
             onPressed: () async {
+              if (medProvider.isCurrentProfileReadOnly) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Cannot add medications in read-only caregiver view.')),
+                );
+                return;
+              }
               await Navigator.push(
                 context,
                 MaterialPageRoute(
@@ -104,9 +114,12 @@ class _MedicationListPageState extends State<MedicationListPage>
           labelColor: Colors.blueAccent,
           unselectedLabelColor: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
           labelStyle: const TextStyle(fontWeight: FontWeight.bold),
-          tabs: const [
-            Tab(text: 'Daily Schedule', icon: Icon(Icons.calendar_today_rounded, size: 20)),
-            Tab(text: 'My Medications', icon: Icon(Icons.medication_rounded, size: 20)),
+          tabs: [
+            const Tab(text: 'Daily Schedule', icon: Icon(Icons.calendar_today_rounded, size: 20)),
+            Tab(
+              text: medProvider.isCurrentProfileReadOnly ? 'Medications' : 'My Medications',
+              icon: const Icon(Icons.medication_rounded, size: 20),
+            ),
           ],
         ),
       ),
@@ -130,25 +143,171 @@ class _MedicationListPageState extends State<MedicationListPage>
                 ],
               ),
             )
-          : TabBarView(
-              controller: _tabController,
+          : Column(
               children: [
-                _buildDailyScheduleTab(medProvider, isDark),
-                _buildMedicationsListTab(medProvider, isDark),
+                _buildProfileSwitcherPills(context, circleProvider, medProvider, isDark),
+                if (medProvider.isCurrentProfileReadOnly)
+                  _buildReadOnlyCaregiverBanner(context, circleProvider.activeProfile, isDark),
+                Expanded(
+                  child: TabBarView(
+                    controller: _tabController,
+                    children: [
+                      _buildDailyScheduleTab(medProvider, isDark),
+                      _buildMedicationsListTab(medProvider, isDark),
+                    ],
+                  ),
+                ),
               ],
             ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () async {
-          await Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const AddMedicationPage()),
+      floatingActionButton: medProvider.isCurrentProfileReadOnly
+          ? null
+          : FloatingActionButton.extended(
+              onPressed: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const AddMedicationPage()),
+                );
+              },
+              backgroundColor: Colors.blueAccent,
+              icon: const Icon(Icons.add, color: Colors.white),
+              label: const Text('Add Medication', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            ),
+      bottomNavigationBar: widget.isInsideNavShell ? null : const AdBannerWidget(),
+    );
+  }
+
+  Widget _buildProfileSwitcherPills(
+    BuildContext context,
+    CareCircleProvider circleProv,
+    MedicationProvider medProv,
+    bool isDark,
+  ) {
+    final profiles = circleProv.allAvailableProfiles;
+    if (profiles.length <= 1) return const SizedBox.shrink();
+
+    return Container(
+      height: 42,
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: profiles.length + 1,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, index) {
+          if (index == profiles.length) {
+            return TactilePressScale(
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const CareCirclePage()),
+                );
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: isDark ? Colors.white.withValues(alpha: 0.1) : const Color(0xFFE2E8F0),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.group_add_rounded, size: 16, color: Theme.of(context).primaryColor),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Circle',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: Theme.of(context).primaryColor,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+
+          final profile = profiles[index];
+          final isSelected = circleProv.activeProfile == profile;
+
+          return TactilePressScale(
+            onTap: () => circleProv.switchProfile(profile, medProv),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              decoration: BoxDecoration(
+                color: isSelected
+                    ? const Color(0xFF2563EB)
+                    : (isDark ? const Color(0xFF1E1E1E) : Colors.white),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: isSelected
+                      ? const Color(0xFF2563EB)
+                      : (isDark ? Colors.white.withValues(alpha: 0.1) : const Color(0xFFE2E8F0)),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    profile.isSelf
+                        ? Icons.person_rounded
+                        : (profile.isDependent
+                            ? Icons.child_care_rounded
+                            : Icons.visibility_rounded),
+                    size: 14,
+                    color: isSelected
+                        ? Colors.white
+                        : (isDark ? Colors.grey.shade300 : Colors.grey.shade700),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    profile.displayName,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                      color: isSelected
+                          ? Colors.white
+                          : (isDark ? Colors.grey.shade200 : Colors.grey.shade800),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           );
         },
-        backgroundColor: Colors.blueAccent,
-        icon: const Icon(Icons.add, color: Colors.white),
-        label: const Text('Add Medication', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
       ),
-      bottomNavigationBar: widget.isInsideNavShell ? null : const AdBannerWidget(),
+    );
+  }
+
+  Widget _buildReadOnlyCaregiverBanner(
+    BuildContext context,
+    ActiveProfileContext profile,
+    bool isDark,
+  ) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.amber.shade50.withValues(alpha: isDark ? 0.15 : 0.9),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.amber.shade600.withValues(alpha: 0.4)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.shield_outlined, color: Colors.amber, size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Viewing ${profile.displayName}\'s schedule in read-only caregiver mode.',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: isDark ? Colors.amber.shade200 : Colors.amber.shade900,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -403,14 +562,19 @@ class _MedicationListPageState extends State<MedicationListPage>
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                       elevation: 0,
                     ),
-                    onPressed: () {
-                      medProvider.markIntake(
-                        intake: intake,
-                        status: IntakeStatus.taken,
-                        actualTime: DateTime.now(),
-                      );
-                    },
-                    child: const Text('Take', style: TextStyle(fontWeight: FontWeight.bold)),
+                    onPressed: medProvider.isCurrentProfileReadOnly
+                        ? null
+                        : () {
+                            medProvider.markIntake(
+                              intake: intake,
+                              status: IntakeStatus.taken,
+                              actualTime: DateTime.now(),
+                            );
+                          },
+                    child: Text(
+                      medProvider.isCurrentProfileReadOnly ? 'Due' : 'Take',
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
                   ),
                 ],
               ),
@@ -1015,6 +1179,22 @@ class _MedicationListPageState extends State<MedicationListPage>
                       status: IntakeStatus.pending,
                     );
                   },
+                )
+              else if (medProvider.isCurrentProfileReadOnly)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.blue.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Text(
+                    'Scheduled',
+                    style: TextStyle(
+                      color: Colors.blue,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12,
+                    ),
+                  ),
                 )
               else
                 Row(
