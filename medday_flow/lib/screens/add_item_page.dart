@@ -1261,6 +1261,7 @@ class _AddTaskPageState extends State<AddTaskPage> {
                       const SizedBox(height: 16),
                       TextField(
                         controller: _titleController,
+                        autofocus: true,
                         decoration: InputDecoration(
                           labelText: "Title",
                           border: OutlineInputBorder(
@@ -1304,7 +1305,54 @@ class _AddTaskPageState extends State<AddTaskPage> {
                             color: Colors.grey,
                           ),
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 12),
+                        // One-tap quick presets: Today, Tomorrow, Next Week, Custom Date
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              ActionChip(
+                                avatar: const Icon(Icons.today, size: 14),
+                                label: const Text("Today"),
+                                onPressed: () {
+                                  setState(() {
+                                    final now = DateTime.now();
+                                    _selectedDate = DateTime(now.year, now.month, now.day, 9, 0);
+                                  });
+                                },
+                              ),
+                              const SizedBox(width: 8),
+                              ActionChip(
+                                avatar: const Icon(Icons.wb_sunny_outlined, size: 14),
+                                label: const Text("Tomorrow"),
+                                onPressed: () {
+                                  setState(() {
+                                    final tomorrow = DateTime.now().add(const Duration(days: 1));
+                                    _selectedDate = DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 9, 0);
+                                  });
+                                },
+                              ),
+                              const SizedBox(width: 8),
+                              ActionChip(
+                                avatar: const Icon(Icons.next_week_outlined, size: 14),
+                                label: const Text("Next Week"),
+                                onPressed: () {
+                                  setState(() {
+                                    final nextWeek = DateTime.now().add(const Duration(days: 7));
+                                    _selectedDate = DateTime(nextWeek.year, nextWeek.month, nextWeek.day, 9, 0);
+                                  });
+                                },
+                              ),
+                              const SizedBox(width: 8),
+                              ActionChip(
+                                avatar: const Icon(Icons.edit_calendar, size: 14),
+                                label: const Text("Custom Date"),
+                                onPressed: _pickDateTime,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 14),
                         Row(
                           children: [
                             Expanded(
@@ -1415,7 +1463,47 @@ class _AddTaskPageState extends State<AddTaskPage> {
           ),
         ),
       ),
-      bottomNavigationBar: const AdBannerWidget(),
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: EdgeInsets.only(
+            left: 16,
+            right: 16,
+            bottom: MediaQuery.of(context).viewInsets.bottom + 8,
+            top: 4,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _isSaving
+                  ? const Center(child: CircularProgressIndicator())
+                  : SizedBox(
+                      width: double.infinity,
+                      height: 50,
+                      child: ElevatedButton.icon(
+                        icon: const Icon(Icons.add_task, size: 24),
+                        label: const Text(
+                          "Save Task",
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        onPressed: _addTask,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: _selectedType.color,
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                      ),
+                    ),
+              const SizedBox(height: 6),
+              const AdBannerWidget(),
+            ],
+          ),
+        ),
+      ),
     );
   }
 

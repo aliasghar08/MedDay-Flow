@@ -1104,7 +1104,7 @@ class _MedicationListPageState extends State<MedicationListPage>
 
                     const SizedBox(height: 3),
                     Text(
-                      '${med.dosage} ${med.unit.name}${intake.schedule.instructions != null && intake.schedule.instructions!.isNotEmpty ? ' • ${intake.schedule.instructions}' : ''}',
+                      '${intake.dosageTaken ?? med.dosage} ${med.unit.name}${intake.schedule.instructions != null && intake.schedule.instructions!.isNotEmpty ? ' • ${intake.schedule.instructions}' : ''}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -1112,6 +1112,41 @@ class _MedicationListPageState extends State<MedicationListPage>
                         color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
                       ),
                     ),
+                    if (intake.schedule.isTapering && intake.notes != null) ...[
+                      const SizedBox(height: 3),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF2563EB).withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          intake.notes!,
+                          style: const TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFF2563EB),
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (intake.schedule.isHabitStacked && intake.schedule.linkedTaskTitle != null) ...[
+                      const SizedBox(height: 3),
+                      Row(
+                        children: [
+                          const Icon(Icons.link_rounded, size: 12, color: Color(0xFF0284C7)),
+                          const SizedBox(width: 3),
+                          Text(
+                            'Linked to: ${intake.schedule.linkedTaskTitle}',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF0284C7),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                     if (isTaken && intake.actualTime != null) ...[
                       const SizedBox(height: 3),
                       Row(

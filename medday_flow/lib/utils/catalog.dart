@@ -44,6 +44,10 @@ class Task {
   Map<String, int>? notificationRecurrenceTime; // {'hour': 21, 'minute': 0}
   Map<String, bool>? selectedDays; // For custom days selection
 
+  // Habit-stacking linked medication
+  String? linkedMedicationId;
+  String? linkedMedicationName;
+
   Task({
     this.docId,
     required this.title,
@@ -61,6 +65,8 @@ class Task {
     this.notificationRecurrence,
     this.notificationRecurrenceTime,
     this.selectedDays,
+    this.linkedMedicationId,
+    this.linkedMedicationName,
   }) : createdAt = createdAt ?? DateTime.now(),
        editHistory = editHistory ?? [],
        notificationTimes = notificationTimes ?? [],
@@ -130,6 +136,13 @@ class Task {
       data['completedAt'] = Timestamp.fromDate(completedAt!);
     }
 
+    if (linkedMedicationId != null) {
+      data['linkedMedicationId'] = linkedMedicationId;
+    }
+    if (linkedMedicationName != null) {
+      data['linkedMedicationName'] = linkedMedicationName;
+    }
+
     return data;
   }
 
@@ -152,6 +165,8 @@ class Task {
     String? notificationRecurrence,
     Map<String, int>? notificationRecurrenceTime,
     Map<String, bool>? selectedDays,
+    String? linkedMedicationId,
+    String? linkedMedicationName,
   }) {
     return Task(
       docId: docId ?? this.docId,
@@ -172,6 +187,8 @@ class Task {
       notificationRecurrenceTime:
           notificationRecurrenceTime ?? this.notificationRecurrenceTime,
       selectedDays: selectedDays ?? this.selectedDays,
+      linkedMedicationId: linkedMedicationId ?? this.linkedMedicationId,
+      linkedMedicationName: linkedMedicationName ?? this.linkedMedicationName,
     );
   }
 }
@@ -619,6 +636,8 @@ Task parseTaskFromMap(Map<String, dynamic> map, {String? docId}) {
           map['notificationRecurrenceTime'],
         ),
         selectedDays: parseSelectedDays(map['selectedDays']),
+        linkedMedicationId: map['linkedMedicationId'] as String?,
+        linkedMedicationName: map['linkedMedicationName'] as String?,
       );
   }
 }

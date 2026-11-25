@@ -9,6 +9,7 @@ import 'package:medday_flow/screens/add_medication_page.dart';
 import 'package:medday_flow/screens/add_item_page.dart';
 import 'package:medday_flow/screens/medication_detail_page.dart';
 import 'package:medday_flow/screens/medication_list_page.dart';
+import 'package:medday_flow/screens/main_navigation_shell.dart';
 import 'package:medday_flow/utils/alarm_helper.dart';
 import 'package:medday_flow/utils/catalog.dart';
 import 'package:medday_flow/utils/drawer.dart';
@@ -16,6 +17,7 @@ import 'package:medday_flow/utils/item.dart';
 import 'package:medday_flow/utils/medication_model/frequency_and_dosage.dart';
 import 'package:medday_flow/utils/medication_model/medication_intake.dart';
 import 'package:medday_flow/widgets/ad_banner_widget.dart';
+import 'package:medday_flow/widgets/habit_stack_prompt_banner.dart';
 import 'package:medday_flow/widgets/medication_pill_graphic.dart';
 import 'package:medday_flow/widgets/premium_animations.dart';
 import 'package:flutter/material.dart';
@@ -23,7 +25,7 @@ import 'package:intl/intl.dart';
 import 'package:medday_flow/services/custom_state_management.dart';
 import 'dart:io' show Platform;
 
-enum TaskFilter { all, completed, incomplete, overdue }
+enum TaskFilter { all, upcoming, completed, incomplete, overdue }
 
 class MyHome extends StatefulWidget {
   final bool isInsideNavShell;
@@ -35,6 +37,10 @@ class MyHome extends StatefulWidget {
 
 class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
   final TextEditingController _searchController = TextEditingController();
+  final TextEditingController _quickTaskController = TextEditingController();
+  final FocusNode _quickTaskFocusNode = FocusNode();
+  String _selectedQuickSchedule = 'today'; // 'today', 'tomorrow', 'plus3', 'custom', 'daily'
+  DateTime? _customQuickDate;
   late TabController _tabController;
   Timer? _debounceTimer;
   bool _nativeAlarmInitialized = false;
@@ -42,7 +48,7 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this, initialIndex: 0);
+    _tabController = TabController(length: 5, vsync: this, initialIndex: 0);
 
     _initializeNativeAlarmHelper();
 
@@ -85,6 +91,8 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
     _debounceTimer?.cancel();
     _searchController.removeListener(_onSearchChanged);
     _searchController.dispose();
+    _quickTaskController.dispose();
+    _quickTaskFocusNode.dispose();
     _tabController.dispose();
     super.dispose();
   }
@@ -198,6 +206,498 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
         );
       },
     );
+  }
+
+  // Labeled Medications Pill Button for Top AppBar Actions
+  Widget _buildMedsAppBarPill(MedicationProvider medProvider, bool isDark) {
+    final dueNow = medProvider.dueNowIntakes.length;
+    final pending = medProvider.pendingIntakesCount;
+    final count = dueNow > 0 ? dueNow : pending;
+    final hasDue = dueNow > 0;
+
+    return Tooltip(
+      message: 'Switch to Medications schedule',
+      child: Semantics(
+        button: true,
+        label: 'Medications${count > 0 ? ", $count due" : ""}',
+        child: InkWell(
+          borderRadius: BorderRadius.circular(20),
+          onTap: () {
+            HapticFeedback.lightImpact();
+            if (widget.isInsideNavShell) {
+              MainNavigationShell.switchTab(context, 1);
+            } else {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const MedicationListPage()),
+              );
+            }
+          },
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 44, minWidth: 44),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF1E293B) : Colors.white,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: isDark ? Colors.white24 : const Color(0xFFE2E8F0),
+                width: 1.5,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.05),
+                  blurRadius: 4,
+                  offset: const Offset(0, 1),
+                ),
+              ],
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.medication_rounded, size: 18, color: Color(0xFF10B981)),
+                const SizedBox(width: 5),
+                Text(
+                  'Meds',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                    color: isDark ? Colors.white : const Color(0xFF0F172A),
+                  ),
+                ),
+                if (count > 0) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: hasDue ? const Color(0xFFEF4444) : const Color(0xFF3B82F6),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      '$count',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // Segmented Mode Switcher (Tasks | Medications)
+  Widget _buildModeSwitcher(bool isDark) {
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isDark ? Colors.white10 : const Color(0xFFE2E8F0),
+          width: 1,
+        ),
+      ),
+      child: Row(
+        children: [
+          // Tasks Mode (Active)
+          Expanded(
+            child: Tooltip(
+              message: "View daily tasks and routines",
+              child: Container(
+                height: 40,
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0xFF2563EB) : Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                  boxShadow: isDark
+                      ? []
+                      : [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.08),
+                            blurRadius: 4,
+                            offset: const Offset(0, 2),
+                          ),
+                        ],
+                ),
+                alignment: Alignment.center,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.check_circle_rounded,
+                      size: 16,
+                      color: isDark ? Colors.white : const Color(0xFF2563EB),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      "Tasks",
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: isDark ? Colors.white : const Color(0xFF0F172A),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+          // Medications Mode (Tap to switch)
+          Expanded(
+            child: Tooltip(
+              message: "Switch to medication schedule",
+              child: InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  if (widget.isInsideNavShell) {
+                    MainNavigationShell.switchTab(context, 1);
+                  } else {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const MedicationListPage()),
+                    );
+                  }
+                },
+                child: Container(
+                  height: 40,
+                  alignment: Alignment.center,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.medication_rounded,
+                        size: 16,
+                        color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        "Medications",
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // Smart input parser for task title, dates, and recurrence
+  ({String title, DateTime date, String taskType}) _parseQuickTaskInput(String text) {
+    final lower = text.toLowerCase();
+    DateTime targetDate = DateTime.now();
+    String taskType = 'oneTime';
+    String cleaned = text.trim();
+
+    if (lower.contains('tomorrow')) {
+      targetDate = DateTime.now().add(const Duration(days: 1));
+      cleaned = cleaned.replaceAll(RegExp(r'\btomorrow\b', caseSensitive: false), '').trim();
+    } else if (lower.contains('next week')) {
+      targetDate = DateTime.now().add(const Duration(days: 7));
+      cleaned = cleaned.replaceAll(RegExp(r'\bnext week\b', caseSensitive: false), '').trim();
+    } else if (lower.contains('+3 days') || lower.contains('in 3 days')) {
+      targetDate = DateTime.now().add(const Duration(days: 3));
+      cleaned = cleaned.replaceAll(RegExp(r'(\+3 days|in 3 days)', caseSensitive: false), '').trim();
+    } else if (lower.contains('daily') || lower.contains('every day')) {
+      taskType = 'dailyTask';
+      cleaned = cleaned.replaceAll(RegExp(r'\b(daily|every day)\b', caseSensitive: false), '').trim();
+    } else {
+      switch (_selectedQuickSchedule) {
+        case 'tomorrow':
+          targetDate = DateTime.now().add(const Duration(days: 1));
+          break;
+        case 'plus3':
+          targetDate = DateTime.now().add(const Duration(days: 3));
+          break;
+        case 'daily':
+          taskType = 'dailyTask';
+          break;
+        case 'custom':
+          if (_customQuickDate != null) {
+            targetDate = _customQuickDate!;
+          }
+          break;
+        case 'today':
+        default:
+          targetDate = DateTime.now();
+          break;
+      }
+    }
+
+    cleaned = cleaned.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (cleaned.startsWith('-') || cleaned.startsWith(':')) {
+      cleaned = cleaned.substring(1).trim();
+    }
+    if (cleaned.endsWith('-') || cleaned.endsWith(':')) {
+      cleaned = cleaned.substring(0, cleaned.length - 1).trim();
+    }
+
+    return (title: cleaned.isEmpty ? text.trim() : cleaned, date: targetDate, taskType: taskType);
+  }
+
+  Future<void> _submitQuickTask(TaskProvider taskProvider) async {
+    final rawText = _quickTaskController.text.trim();
+    if (rawText.isEmpty) return;
+
+    final parsed = _parseQuickTaskInput(rawText);
+    HapticFeedback.lightImpact();
+
+    await taskProvider.addTask(
+      title: parsed.title,
+      date: parsed.date,
+      taskType: parsed.taskType,
+    );
+
+    _quickTaskController.clear();
+    _quickTaskFocusNode.unfocus();
+    setState(() {
+      _selectedQuickSchedule = 'today';
+      _customQuickDate = null;
+    });
+
+    if (mounted) {
+      final dateLabel = parsed.taskType == 'dailyTask'
+          ? 'as a daily habit'
+          : 'for ${DateFormat('EEE, MMM d').format(parsed.date)}';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Task "${parsed.title}" scheduled $dateLabel'),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
+  }
+
+  // Persistent Inline Quick-Add Bar
+  Widget _buildInlineQuickAddBar(TaskProvider taskProvider, bool isDark) {
+    final customDateLabel = _customQuickDate != null
+        ? DateFormat('MMM d').format(_customQuickDate!)
+        : 'Pick Date';
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: isDark ? Colors.white12 : const Color(0xFFE2E8F0),
+          width: 1,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.04),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 32,
+                height: 32,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF2563EB).withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Icon(
+                  Icons.add_task_rounded,
+                  size: 18,
+                  color: Color(0xFF2563EB),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextField(
+                  controller: _quickTaskController,
+                  focusNode: _quickTaskFocusNode,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _submitQuickTask(taskProvider),
+                  decoration: const InputDecoration(
+                    hintText: "Quick add a task (e.g. Call clinic tomorrow)...",
+                    hintStyle: TextStyle(fontSize: 13, color: Colors.grey),
+                    border: InputBorder.none,
+                    isDense: true,
+                    contentPadding: EdgeInsets.symmetric(vertical: 8),
+                  ),
+                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+                ),
+              ),
+              TactilePressScale(
+                onTap: () => _submitQuickTask(taskProvider),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF2563EB),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Text(
+                    "Add",
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                _buildQuickScheduleChip(
+                  label: "Today",
+                  value: 'today',
+                  icon: Icons.today_rounded,
+                  isDark: isDark,
+                  tooltip: "Schedule for today's active cycle",
+                ),
+                const SizedBox(width: 6),
+                _buildQuickScheduleChip(
+                  label: "Tomorrow",
+                  value: 'tomorrow',
+                  icon: Icons.wb_sunny_outlined,
+                  isDark: isDark,
+                  tooltip: "Advance schedule for tomorrow",
+                ),
+                const SizedBox(width: 6),
+                _buildQuickScheduleChip(
+                  label: "+3 Days",
+                  value: 'plus3',
+                  icon: Icons.update_rounded,
+                  isDark: isDark,
+                  tooltip: "Advance schedule 3 days from now",
+                ),
+                const SizedBox(width: 6),
+                _buildQuickScheduleChip(
+                  label: customDateLabel,
+                  value: 'custom',
+                  icon: Icons.edit_calendar_rounded,
+                  isDark: isDark,
+                  tooltip: "Choose custom advance calendar date",
+                  onTapOverride: () async {
+                    final picked = await showDatePicker(
+                      context: context,
+                      initialDate: DateTime.now().add(const Duration(days: 1)),
+                      firstDate: DateTime.now(),
+                      lastDate: DateTime.now().add(const Duration(days: 365)),
+                    );
+                    if (picked != null) {
+                      setState(() {
+                        _customQuickDate = picked;
+                        _selectedQuickSchedule = 'custom';
+                      });
+                    }
+                  },
+                ),
+                const SizedBox(width: 6),
+                _buildQuickScheduleChip(
+                  label: "Daily",
+                  value: 'daily',
+                  icon: Icons.repeat_rounded,
+                  isDark: isDark,
+                  tooltip: "Repeat this task every day",
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQuickScheduleChip({
+    required String label,
+    required String value,
+    required IconData icon,
+    required bool isDark,
+    String? tooltip,
+    VoidCallback? onTapOverride,
+  }) {
+    final isSelected = _selectedQuickSchedule == value;
+    const activeColor = Color(0xFF2563EB);
+
+    final chip = InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: () {
+        HapticFeedback.selectionClick();
+        if (onTapOverride != null) {
+          onTapOverride();
+        } else {
+          setState(() {
+            _selectedQuickSchedule = value;
+          });
+        }
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: isSelected
+              ? activeColor.withValues(alpha: isDark ? 0.3 : 0.12)
+              : (isDark ? Colors.white.withValues(alpha: 0.05) : const Color(0xFFF1F5F9)),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: isSelected
+                ? activeColor
+                : (isDark ? Colors.white10 : const Color(0xFFE2E8F0)),
+            width: 1,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 13,
+              color: isSelected
+                  ? activeColor
+                  : (isDark ? Colors.grey.shade400 : Colors.grey.shade600),
+            ),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                color: isSelected
+                    ? (isDark ? Colors.white : activeColor)
+                    : (isDark ? Colors.grey.shade400 : Colors.grey.shade700),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (tooltip != null) {
+      return Tooltip(
+        message: tooltip,
+        child: chip,
+      );
+    }
+    return chip;
   }
 
   // Modern Hero Progress & Summary Banner
@@ -765,6 +1265,20 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
   }
 
   /// In-app banner alerting caregivers of an overdue dose on a monitored family member
+  Widget _buildHabitStackPromptBanner(TaskProvider taskProv, MedicationProvider medProv) {
+    return ValueListenableBuilder<HabitStackTrigger?>(
+      valueListenable: taskProv.habitStackTrigger,
+      builder: (context, trigger, _) {
+        if (trigger == null) return const SizedBox.shrink();
+        return HabitStackPromptBanner(
+          trigger: trigger,
+          medProvider: medProv,
+          onDismiss: () => taskProv.habitStackTrigger.value = null,
+        );
+      },
+    );
+  }
+
   Widget _buildMissedDoseAlertBanner(CareCircleProvider circleProv) {
     if (circleProv.recentMissedDoseAlerts.isEmpty) {
       return const SizedBox.shrink();
@@ -1086,13 +1600,19 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
           Tab(
             child: FittedBox(
               fit: BoxFit.scaleDown,
-              child: Text("Done (${taskProvider.getTaskCount(TaskFilter.completed)})"),
+              child: Text("Upcoming (${taskProvider.getTaskCount(TaskFilter.upcoming)})"),
             ),
           ),
           Tab(
             child: FittedBox(
               fit: BoxFit.scaleDown,
               child: Text("Pending (${taskProvider.getTaskCount(TaskFilter.incomplete)})"),
+            ),
+          ),
+          Tab(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text("Done (${taskProvider.getTaskCount(TaskFilter.completed)})"),
             ),
           ),
           Tab(
@@ -1121,6 +1641,12 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
       iconColor = Colors.grey;
     } else {
       switch (filter) {
+        case TaskFilter.upcoming:
+          title = "No upcoming tasks";
+          subtitle = "Tasks scheduled in advance will appear here.";
+          icon = Icons.event_available_rounded;
+          iconColor = const Color(0xFF8B5CF6);
+          break;
         case TaskFilter.completed:
           title = "No completed tasks yet";
           subtitle = "Check off tasks as you finish them!";
@@ -1327,24 +1853,16 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text("Medday Flow"),
+        title: const Text("MedDay Flow"),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.medication_outlined),
-            tooltip: 'Medications',
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const MedicationListPage()),
-              );
-            },
-          ),
+          _buildMedsAppBarPill(medProvider, Theme.of(context).brightness == Brightness.dark),
           if (Platform.isAndroid && _nativeAlarmInitialized)
             IconButton(
               icon: const Icon(Icons.alarm_on_outlined),
               tooltip: 'Background Setup Guide',
               onPressed: () => NativeAlarmHelper.showOemOptimizationGuide(context),
             ),
+          const SizedBox(width: 8),
         ],
       ),
       drawer: const MyDrawer(),
@@ -1396,10 +1914,13 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
                       child: StaggeredColumn(
                         children: [
                           _buildProfileContextBanner(circleProvider, medProvider),
+                          _buildModeSwitcher(Theme.of(context).brightness == Brightness.dark),
                           _buildMissedDoseAlertBanner(circleProvider),
+                          _buildHabitStackPromptBanner(taskProvider, medProvider),
                           _buildSummaryHeroCard(taskProvider, medProvider),
                           _buildDueNextQuickLogCard(medProvider),
                           _buildSmartInsightBanner(medProvider),
+                          _buildInlineQuickAddBar(taskProvider, Theme.of(context).brightness == Brightness.dark),
                           _buildSearchBar(),
                           _buildTabBar(taskProvider),
                         ],
@@ -1410,8 +1931,9 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
                     controller: _tabController,
                     children: [
                       _buildGroupedTaskList(TaskFilter.all),
-                      _buildGroupedTaskList(TaskFilter.completed),
+                      _buildGroupedTaskList(TaskFilter.upcoming),
                       _buildGroupedTaskList(TaskFilter.incomplete),
+                      _buildGroupedTaskList(TaskFilter.completed),
                       _buildGroupedTaskList(TaskFilter.overdue),
                     ],
                   ),

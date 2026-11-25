@@ -1,7 +1,11 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:medday_flow/providers/medication_provider.dart';
 import 'package:medday_flow/screens/home.dart';
 import 'package:medday_flow/utils/catalog.dart';
+import 'package:medday_flow/utils/medication_model/frequency_and_dosage.dart';
+import 'package:medday_flow/utils/medication_model/medication_intake.dart';
+import 'package:medday_flow/widgets/habit_stack_prompt_banner.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
@@ -12,6 +16,7 @@ class TaskProvider extends ChangeNotifier {
   bool _isInitialLoading = true;
   Timer? _initialLoadingTimeout;
   String _searchQuery = "";
+  final ValueNotifier<HabitStackTrigger?> habitStackTrigger = ValueNotifier<HabitStackTrigger?>(null);
 
   List<Task> get tasks => _tasks;
   List<Task> get displayTasks => _displayTasks;
@@ -199,11 +204,20 @@ class TaskProvider extends ChangeNotifier {
     return task.date!.isBefore(DateTime.now());
   }
 
+  bool isTaskUpcoming(Task task) {
+    if (getEffectiveCompletionStatus(task)) return false;
+    if (task.date == null) return false;
+    final now = DateTime.now();
+    final todayEnd = DateTime(now.year, now.month, now.day, 23, 59, 59);
+    return task.date!.isAfter(todayEnd);
+  }
+
   List<Task> getFilteredTasks(TaskFilter filter) {
     return _displayTasks.where((task) {
       final effectiveCompleted = getEffectiveCompletionStatus(task);
 
       final matchesFilter = switch (filter) {
+        TaskFilter.upcoming => isTaskUpcoming(task),
         TaskFilter.completed => effectiveCompleted,
         TaskFilter.incomplete => !effectiveCompleted && !isTaskOverdue(task),
         TaskFilter.overdue => !effectiveCompleted && isTaskOverdue(task),
@@ -225,6 +239,7 @@ class TaskProvider extends ChangeNotifier {
   Color getFilterColor(TaskFilter filter) {
     return switch (filter) {
       TaskFilter.all => const Color(0xFF2563EB),
+      TaskFilter.upcoming => const Color(0xFF8B5CF6),
       TaskFilter.completed => const Color(0xFF10B981),
       TaskFilter.incomplete => const Color(0xFFF59E0B),
       TaskFilter.overdue => const Color(0xFFEF4444),
@@ -286,7 +301,49 @@ class TaskProvider extends ChangeNotifier {
   void dispose() {
     _initialLoadingTimeout?.cancel();
     _taskSubscription?.cancel();
+    habitStackTrigger.dispose();
     super.dispose();
+  }
+
+  /// Evaluates whether completing [task] triggers any habit-stacked medication doses.
+  void checkHabitStackOnTaskCompleted({
+    required Task task,
+    required MedicationProvider medicationProvider,
+  }) {
+    final now = DateTime.now();
+    final todayLogical = MedicationIntake.getLogicalDate(now);
+
+    for (final schedule in medicationProvider.schedules) {
+      if (!schedule.isHabitStacked) continue;
+
+      final matchesTask = (schedule.linkedTaskId != null && schedule.linkedTaskId == task.docId) ||
+          (schedule.linkedTaskTitle != null &&
+              schedule.linkedTaskTitle!.trim().toLowerCase() == task.title.trim().toLowerCase());
+
+      if (!matchesTask) continue;
+
+      // Find today's intakes for this schedule
+      final intakesForToday = schedule.generateIntakesForDate(todayLogical);
+      for (final candidateIntake in intakesForToday) {
+        // Resolve latest status from provider
+        final liveIntake = medicationProvider.selectedDateIntakes.firstWhere(
+          (i) => i.intakeId == candidateIntake.intakeId,
+          orElse: () => candidateIntake,
+        );
+
+        if (liveIntake.status != IntakeStatus.taken &&
+            liveIntake.status != IntakeStatus.skipped) {
+          habitStackTrigger.value = HabitStackTrigger(
+            taskId: task.docId ?? '',
+            taskTitle: task.title,
+            completedAt: now,
+            schedule: schedule,
+            intake: liveIntake,
+          );
+          return;
+        }
+      }
+    }
   }
 
   // Optimistic UI state updater
@@ -314,9 +371,97 @@ class TaskProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Creates a new task and persists it to Firestore (or local state in test/offline mode)
+  Future<Task?> addTask({
+    required String title,
+    String detail = '',
+    DateTime? date,
+    String taskType = 'oneTime',
+    String? notificationRecurrence,
+    Map<String, int>? notificationRecurrenceTime,
+  }) async {
+    User? user;
+    try {
+      user = FirebaseAuth.instance.currentUser;
+    } catch (_) {
+      user = null;
+    }
+    if (title.trim().isEmpty) return null;
+
+    final now = DateTime.now();
+    final dueDate = date ?? now;
+    final taskMap = {
+      'title': title.trim(),
+      'detail': detail,
+      'date': dueDate,
+      'createdAt': now,
+      'isCompleted': false,
+      'taskType': taskType,
+      'notificationTimes': [],
+      'completionStamps': [],
+      if (notificationRecurrence != null) 'notificationRecurrence': notificationRecurrence,
+      if (notificationRecurrenceTime != null) 'notificationRecurrenceTime': notificationRecurrenceTime,
+    };
+
+    if (user != null) {
+      try {
+        final docRef = await FirebaseFirestore.instance
+            .collection('users')
+            .doc(user.uid)
+            .collection('tasks')
+            .add(taskMap);
+
+        final newTask = Task(
+          docId: docRef.id,
+          title: title.trim(),
+          detail: detail,
+          date: dueDate,
+          isCompleted: false,
+          taskType: taskType,
+          notificationRecurrence: notificationRecurrence,
+          notificationRecurrenceTime: notificationRecurrenceTime,
+        );
+
+        _tasks.insert(0, newTask);
+        _displayTasks.insert(0, newTask);
+        notifyListeners();
+        return newTask;
+      } catch (e) {
+        debugPrint('Error writing task to Firestore: $e');
+      }
+    }
+
+    // Local/Offline/Test fallback
+    final localTask = Task(
+      docId: 'local_${DateTime.now().millisecondsSinceEpoch}',
+      title: title.trim(),
+      detail: detail,
+      date: dueDate,
+      isCompleted: false,
+      taskType: taskType,
+      notificationRecurrence: notificationRecurrence,
+      notificationRecurrenceTime: notificationRecurrenceTime,
+    );
+    _tasks.insert(0, localTask);
+    _displayTasks.insert(0, localTask);
+    notifyListeners();
+    return localTask;
+  }
+
+  /// Quick add task from Siri voice command ("Add a task in MedDay Flow")
+  Future<void> addVoiceTask(String title, {DateTime? dueDate, bool isRecurring = false}) async {
+    await addTask(
+      title: title,
+      detail: 'Created via Siri',
+      date: dueDate ?? DateTime.now(),
+      notificationRecurrence: isRecurring ? 'Daily' : null,
+    );
+  }
+
   void clearTasks() {
     _initialLoadingTimeout?.cancel();
     _initialLoadingTimeout = null;
+    habitStackTrigger.value = null;
     _tasks.clear();
     _displayTasks.clear();
     _isLoading = false;

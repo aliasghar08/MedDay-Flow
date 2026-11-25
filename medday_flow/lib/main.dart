@@ -9,6 +9,7 @@ import 'package:medday_flow/providers/care_circle_provider.dart';
 import 'package:medday_flow/providers/settings_provider.dart';
 import 'package:medday_flow/providers/sync_provider.dart';
 import 'package:medday_flow/services/native_preferences_service.dart';
+import 'package:medday_flow/services/native_siri_service.dart';
 import 'package:medday_flow/utils/alarm_helper.dart';
 import 'package:medday_flow/utils/native_permission_service.dart';
 import 'package:medday_flow/utils/push_notifications.dart';
@@ -267,6 +268,34 @@ Future<void> _initializePlatformServices() async {
       }
     });
 
+    // Initialize Native Siri Service & Callbacks
+    NativeSiriService.initialize();
+    NativeSiriService.onNavigateToSchedule = () {
+      final nav = navigatorKey.currentState;
+      nav?.popUntil((route) => route.isFirst);
+    };
+    NativeSiriService.onVoiceDoseAction = (medId, action, timestamp) async {
+      final context = navigatorKey.currentContext;
+      if (context != null) {
+        final medProvider = Provider.of<MedicationProvider>(context, listen: false);
+        await medProvider.logVoiceDoseAction(medId: medId, action: action, takenAt: timestamp);
+      }
+    };
+    NativeSiriService.onVoiceDoseLogged = (medId, medName, takenAt) async {
+      final context = navigatorKey.currentContext;
+      if (context != null) {
+        final medProvider = Provider.of<MedicationProvider>(context, listen: false);
+        await medProvider.logVoiceDoseAction(medId: medId, action: 'take', takenAt: takenAt);
+      }
+    };
+    NativeSiriService.onVoiceTaskAdded = (taskTitle, {dueDate, isRecurring = false}) async {
+      final context = navigatorKey.currentContext;
+      if (context != null) {
+        final taskProvider = Provider.of<TaskProvider>(context, listen: false);
+        await taskProvider.addVoiceTask(taskTitle, dueDate: dueDate, isRecurring: isRecurring);
+      }
+    };
+
     debugPrint('✅ Platform services initialized successfully');
   } catch (e) {
     debugPrint('❌ Error initializing platform services: $e');
@@ -297,8 +326,40 @@ class MyApp extends StatelessWidget {
 }
 
 // The actual app UI — only built after init is done
-class _MyAppBody extends StatelessWidget {
+class _MyAppBody extends StatefulWidget {
   const _MyAppBody();
+
+  @override
+  State<_MyAppBody> createState() => _MyAppBodyState();
+}
+
+class _MyAppBodyState extends State<_MyAppBody> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      final context = navigatorKey.currentContext;
+      if (context != null) {
+        final medProvider = Provider.of<MedicationProvider>(context, listen: false);
+        final taskProvider = Provider.of<TaskProvider>(context, listen: false);
+        medProvider.drainAndProcessSiriLogs(
+          onTaskAdded: (title) => taskProvider.addVoiceTask(title),
+        );
+        medProvider.syncSiriSnapshot();
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {

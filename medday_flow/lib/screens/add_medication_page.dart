@@ -1,15 +1,21 @@
 import 'dart:async';
+import 'package:medday_flow/models/drug_interaction_model.dart';
+import 'package:medday_flow/models/tapering_model.dart';
 import 'package:medday_flow/providers/auth_provider.dart' as app_auth;
 import 'package:medday_flow/providers/medication_provider.dart';
+import 'package:medday_flow/providers/task_provider.dart';
+import 'package:medday_flow/services/drug_interaction_service.dart';
 import 'package:medday_flow/services/medication_ml_classifier_service.dart';
 import 'package:medday_flow/utils/medication_model/frequency_and_dosage.dart';
 import 'package:medday_flow/utils/medication_model/medication_model.dart';
 import 'package:medday_flow/utils/medication_model/medication_schedule_model.dart';
 import 'package:medday_flow/utils/medication_model/medication_classes.dart';
+import 'package:medday_flow/widgets/drug_safety_card.dart';
 import 'package:medday_flow/widgets/medication_pill_graphic.dart';
 import 'package:medday_flow/widgets/ad_banner_widget.dart';
 import 'package:medday_flow/widgets/premium_animations.dart';
 import 'package:medday_flow/widgets/searchable_medication_class_sheet.dart';
+import 'package:medday_flow/widgets/tapering_wizard_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:medday_flow/services/custom_state_management.dart';
 
@@ -58,6 +64,19 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
   Timer? _formulaDebounceTimer;
   bool _userManuallyOverrodeClass = false;
   MedicationMLPrediction? _lastMlPrediction;
+
+  // Drug Interaction & Duplicate Therapy Guard
+  List<DrugInteractionAlert> _interactionAlerts = [];
+
+  // Habit-Stacked Routine Trigger
+  bool _isHabitStacked = false;
+  String? _linkedTaskId;
+  String? _linkedTaskTitle;
+  int _triggerOffsetMinutes = 0;
+
+  // Visual Tapering & Titration Schedule
+  bool _isTapering = false;
+  List<TaperingStep>? _taperingSteps;
 
   // Form factor / tablet shape options
   final List<Map<String, dynamic>> _shapeOptions = [
@@ -173,10 +192,62 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
       _selectedCustomDates.addAll(widget.existingSchedule!.specificDates);
       _instructionsController.text = widget.existingSchedule!.instructions ?? '';
       _reminderMinutesBefore = widget.existingSchedule!.reminderMinutesBefore;
+      _linkedTaskId = widget.existingSchedule!.linkedTaskId;
+      _linkedTaskTitle = widget.existingSchedule!.linkedTaskTitle;
+      _triggerOffsetMinutes = widget.existingSchedule!.triggerOffsetMinutes;
+      _isHabitStacked = widget.existingSchedule!.isHabitStacked;
+      _taperingSteps = widget.existingSchedule!.taperingSteps != null
+          ? List.from(widget.existingSchedule!.taperingSteps!)
+          : null;
+      _isTapering = widget.existingSchedule!.isTapering;
     } else {
       // Default initial time
       _selectedTimes.add(const TimeOfDay(hour: 8, minute: 0));
     }
+
+    _nameController.addListener(_onNameChanged);
+
+    // Initial check if editing
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _evaluateDrugInteractions();
+    });
+  }
+
+  void _onNameChanged() {
+    _formulaDebounceTimer?.cancel();
+    _formulaDebounceTimer = Timer(const Duration(milliseconds: 250), () {
+      if (mounted) _evaluateDrugInteractions();
+    });
+  }
+
+  void _evaluateDrugInteractions() {
+    final candidateName = _nameController.text.trim();
+    final candidateFormula = _formulaController.text.trim();
+    if (candidateName.isEmpty && candidateFormula.isEmpty) {
+      if (_interactionAlerts.isNotEmpty) {
+        setState(() => _interactionAlerts = []);
+      }
+      return;
+    }
+
+    final candidate = Medication(
+      medicationId: widget.existingMedication?.medicationId ?? 'candidate_temp',
+      name: candidateName.isNotEmpty ? candidateName : candidateFormula,
+      formula: candidateFormula,
+      medicationClass: _selectedClass,
+      dosage: _dosage,
+      unit: _selectedUnit,
+    );
+
+    final activeMeds = context.read<MedicationProvider>().medications;
+    final alerts = DrugInteractionService.evaluate(
+      candidate: candidate,
+      activeMedications: activeMeds,
+    );
+
+    setState(() {
+      _interactionAlerts = alerts;
+    });
   }
 
   void _onFormulaChanged(String text) {
@@ -186,6 +257,7 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
       setState(() {
         _lastMlPrediction = null;
       });
+      _evaluateDrugInteractions();
       return;
     }
 
@@ -209,12 +281,14 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
           }
         }
       });
+      _evaluateDrugInteractions();
     });
   }
 
   @override
   void dispose() {
     _formulaDebounceTimer?.cancel();
+    _nameController.removeListener(_onNameChanged);
     _nameController.dispose();
     _formulaController.dispose();
     _dosageController.dispose();
@@ -289,13 +363,18 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
         icon: _selectedIcon,
         createdAt: widget.existingMedication?.createdAt ?? DateTime.now(),
         isActive: widget.existingMedication?.isActive ?? true,
+        linkedTaskId: _isHabitStacked ? _linkedTaskId : null,
+        linkedTaskTitle: _isHabitStacked ? _linkedTaskTitle : null,
+        triggerOffsetMinutes: _isHabitStacked ? _triggerOffsetMinutes : 0,
       );
 
       final schedule = MedicationSchedule(
         scheduleId: scheduleId,
         medication: medication,
         startDate: _startDate,
-        endDate: _endDate,
+        endDate: _isTapering && _taperingSteps != null && _taperingSteps!.isNotEmpty
+            ? _taperingSteps!.last.endDate
+            : _endDate,
         frequency: _selectedFrequency,
         timesPerDay: _selectedTimes,
         daysOfWeek: _selectedDays,
@@ -305,6 +384,10 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
             : _instructionsController.text.trim(),
         reminderMinutesBefore: _reminderMinutesBefore,
         createdAt: widget.existingSchedule?.createdAt ?? DateTime.now(),
+        linkedTaskId: _isHabitStacked ? _linkedTaskId : null,
+        linkedTaskTitle: _isHabitStacked ? _linkedTaskTitle : null,
+        triggerOffsetMinutes: _isHabitStacked ? _triggerOffsetMinutes : 0,
+        taperingSteps: _isTapering ? _taperingSteps : null,
       );
 
       await medProvider.saveMedication(
@@ -470,6 +553,285 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
     );
   }
 
+  Widget _buildTaperingSection() {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final totalUnits = _taperingSteps != null ? TaperingStep.calculateTotalUnits(_taperingSteps!) : 0;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 16),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.stairs_rounded, size: 20, color: Color(0xFF2563EB)),
+                SizedBox(width: 8),
+                Text(
+                  'Tapering / Titration Schedule',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+              ],
+            ),
+            Switch(
+              value: _isTapering,
+              activeTrackColor: const Color(0xFF2563EB),
+              onChanged: (val) async {
+                if (val && (_taperingSteps == null || _taperingSteps!.isEmpty)) {
+                  final generated = await TaperingWizardSheet.show(
+                    context: context,
+                    initialDose: _dosage > 0 ? _dosage : 40.0,
+                    unit: _selectedUnit,
+                    initialStartDate: _startDate,
+                  );
+                  if (generated != null && generated.isNotEmpty) {
+                    setState(() {
+                      _isTapering = true;
+                      _taperingSteps = generated;
+                      _endDate = generated.last.endDate;
+                    });
+                  }
+                } else {
+                  setState(() {
+                    _isTapering = val;
+                  });
+                }
+              },
+            ),
+          ],
+        ),
+        if (_isTapering) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF1E293B) : const Color(0xFFEFF6FF),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: const Color(0xFF2563EB).withValues(alpha: 0.3),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF2563EB),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        '${_taperingSteps?.length ?? 0} PHASES ACTIVE',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      icon: const Icon(Icons.tune_rounded, size: 15),
+                      label: const Text('Edit Taper', style: TextStyle(fontSize: 12)),
+                      onPressed: () async {
+                        final generated = await TaperingWizardSheet.show(
+                          context: context,
+                          initialDose: _dosage > 0 ? _dosage : 40.0,
+                          unit: _selectedUnit,
+                          initialStartDate: _startDate,
+                          existingSteps: _taperingSteps,
+                        );
+                        if (generated != null && generated.isNotEmpty) {
+                          setState(() {
+                            _taperingSteps = generated;
+                            _endDate = generated.last.endDate;
+                          });
+                        }
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Auto-stepping dosage across ${_taperingSteps?.length ?? 0} phases. '
+                  'Total supply needed: $totalUnits ${_selectedUnit.name}s.',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: isDark ? Colors.white70 : const Color(0xFF334155),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildHabitStackingSection() {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final taskProvider = context.watch<TaskProvider>();
+    final activeTasks = taskProvider.tasks;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 16),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.link_rounded, size: 20, color: Color(0xFF0284C7)),
+                SizedBox(width: 8),
+                Text(
+                  'Habit-Stacked (Routine)',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+              ],
+            ),
+            Switch(
+              value: _isHabitStacked,
+              activeTrackColor: const Color(0xFF0284C7),
+              onChanged: (val) {
+                setState(() {
+                  _isHabitStacked = val;
+                  if (val && _linkedTaskTitle == null) {
+                    if (activeTasks.isNotEmpty) {
+                      _linkedTaskId = activeTasks.first.docId;
+                      _linkedTaskTitle = activeTasks.first.title;
+                    } else {
+                      _linkedTaskTitle = 'Morning Coffee';
+                      _linkedTaskId = 'routine_morning_coffee';
+                    }
+                  }
+                });
+              },
+            ),
+          ],
+        ),
+        if (_isHabitStacked) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF0F9FF),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: const Color(0xFF0284C7).withValues(alpha: 0.3),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'SELECT ROUTINE / HABIT TRIGGER',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 0.6,
+                    color: Color(0xFF0284C7),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                if (activeTasks.isNotEmpty) ...[
+                  DropdownButtonFormField<String>(
+                    initialValue: _linkedTaskId ?? (activeTasks.isNotEmpty ? activeTasks.first.docId : null),
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Linked Task',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: activeTasks.map((t) {
+                      return DropdownMenuItem<String>(
+                        value: t.docId,
+                        child: Text(t.title, overflow: TextOverflow.ellipsis),
+                      );
+                    }).toList(),
+                    onChanged: (val) {
+                      final found = activeTasks.firstWhere((t) => t.docId == val);
+                      setState(() {
+                        _linkedTaskId = val;
+                        _linkedTaskTitle = found.title;
+                      });
+                    },
+                  ),
+                ] else ...[
+                  DropdownButtonFormField<String>(
+                    initialValue: _linkedTaskTitle ?? 'Morning Coffee',
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Routine Trigger',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: 'Morning Coffee', child: Text('☕ Morning Coffee / Breakfast')),
+                      DropdownMenuItem(value: 'Brushing Teeth', child: Text('🪥 Brushing Teeth')),
+                      DropdownMenuItem(value: 'Workout', child: Text('🏃 Workout / Exercise')),
+                      DropdownMenuItem(value: 'Dinner Routine', child: Text('🍽️ Dinner Routine')),
+                      DropdownMenuItem(value: 'Bedtime Routine', child: Text('🌙 Bedtime Routine')),
+                    ],
+                    onChanged: (val) {
+                      setState(() {
+                        _linkedTaskTitle = val;
+                        _linkedTaskId = 'routine_${val?.toLowerCase().replaceAll(' ', '_')}';
+                      });
+                    },
+                  ),
+                ],
+                const SizedBox(height: 12),
+                const Text(
+                  'TRIGGER TIMING OFFSET',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 0.6,
+                    color: Color(0xFF0284C7),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<int>(
+                  initialValue: _triggerOffsetMinutes,
+                  decoration: const InputDecoration(
+                    labelText: 'Timing Offset',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: 0, child: Text('Immediately upon task completion')),
+                    DropdownMenuItem(value: 15, child: Text('15 minutes after task completion')),
+                    DropdownMenuItem(value: 30, child: Text('30 minutes after task completion')),
+                    DropdownMenuItem(value: -30, child: Text('30 minutes before task')),
+                  ],
+                  onChanged: (val) {
+                    if (val != null) setState(() => _triggerOffsetMinutes = val);
+                  },
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '💡 When you check off this routine in your daily checklist, MedDay Flow immediately pops up a 1-tap "Log Dose" prompt.',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: isDark ? Colors.white60 : Colors.grey.shade700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
   Widget _buildDaysSection() {
     if (_selectedFrequency != MedicationFrequency.weekly) return const SizedBox();
 
@@ -585,6 +947,9 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
   }
 
   Widget _buildDateRangeSection() {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -594,29 +959,106 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
         ),
         const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: ListTile(
-                title: const Text('Start Date'),
-                subtitle: Text(_formatDate(_startDate)),
-                trailing: const Icon(Icons.calendar_today),
-                onTap: _pickStartDate,
-              ),
+        Card(
+          elevation: 0,
+          color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(
+              color: isDark ? Colors.white12 : const Color(0xFFE2E8F0),
+              width: 1,
             ),
-            Expanded(
-              child: ListTile(
-                title: const Text('End Date (Optional)'),
-                subtitle: Text(
-                  _endDate != null ? _formatDate(_endDate!) : 'No end date',
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: Column(
+              children: [
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: Colors.green.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Icon(Icons.play_circle_outline_rounded, color: Colors.green, size: 20),
+                  ),
+                  title: const Text('Start Date', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+                  subtitle: Text(_formatDate(_startDate), style: const TextStyle(fontSize: 13)),
+                  trailing: Tooltip(
+                    message: "Select regimen start date",
+                    child: IconButton(
+                      icon: const Icon(Icons.calendar_today_rounded, size: 20),
+                      onPressed: _pickStartDate,
+                    ),
+                  ),
+                  onTap: _pickStartDate,
                 ),
-                trailing: IconButton(
-                  icon: const Icon(Icons.calendar_today),
-                  onPressed: _pickEndDate,
+                Divider(height: 1, color: isDark ? Colors.white10 : Colors.black12),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: (_endDate != null ? Colors.orange : Colors.grey).withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Icon(
+                      Icons.stop_circle_outlined,
+                      color: _endDate != null ? Colors.orange : Colors.grey,
+                      size: 20,
+                    ),
+                  ),
+                  title: const Text('End Date (Optional)', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+                  subtitle: Text(
+                    _endDate != null
+                        ? _formatDate(_endDate!)
+                        : 'Ongoing (No end date)',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: _endDate != null ? null : (isDark ? Colors.white54 : Colors.grey.shade600),
+                      fontWeight: _endDate != null ? FontWeight.w600 : FontWeight.normal,
+                    ),
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_endDate != null) ...[
+                        Tooltip(
+                          message: "Remove end date and make regimen ongoing",
+                          child: TextButton.icon(
+                            key: const Key('remove_end_date_button'),
+                            style: TextButton.styleFrom(
+                              foregroundColor: Colors.redAccent,
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                            ),
+                            icon: const Icon(Icons.close_rounded, size: 16),
+                            label: const Text('Clear', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                            onPressed: () {
+                              setState(() {
+                                _endDate = null;
+                              });
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                      ],
+                      Tooltip(
+                        message: "Select an end date",
+                        child: IconButton(
+                          key: const Key('pick_end_date_button'),
+                          icon: const Icon(Icons.calendar_today_rounded, size: 20),
+                          onPressed: _pickEndDate,
+                        ),
+                      ),
+                    ],
+                  ),
+                  onTap: _pickEndDate,
                 ),
-              ),
+              ],
             ),
-          ],
+          ),
         ),
       ],
     );
@@ -718,6 +1160,7 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
         ),
         actions: [
           IconButton(
+            tooltip: 'Save Medication',
             onPressed: _isSaving ? null : _saveMedication,
             icon: _isSaving
                 ? const SizedBox(
@@ -1346,6 +1789,10 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
                         ),
                         maxLines: 2,
                       ),
+                      if (_interactionAlerts.isNotEmpty) ...[
+                        const SizedBox(height: 14),
+                        DrugSafetyCard(alerts: _interactionAlerts),
+                      ],
                     ],
                   ),
                 ),
@@ -1368,6 +1815,8 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
                       ),
                       const SizedBox(height: 16),
                       _buildFrequencySection(),
+                      _buildTaperingSection(),
+                      _buildHabitStackingSection(),
                       _buildDaysSection(),
                       _buildTimesSection(),
                       _buildCustomDatesSection(),

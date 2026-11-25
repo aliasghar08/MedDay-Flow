@@ -10,8 +10,10 @@ import 'package:medday_flow/providers/care_circle_provider.dart';
 import 'package:medday_flow/screens/care_circle_page.dart';
 import 'package:medday_flow/screens/sync_integrations_page.dart';
 import 'package:medday_flow/screens/legal_view.dart';
+import 'package:medday_flow/services/native_siri_service.dart';
 import 'package:medday_flow/widgets/ad_banner_widget.dart';
 import 'package:medday_flow/widgets/premium_animations.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:medday_flow/services/custom_state_management.dart';
 import 'package:medday_flow/services/native_preferences_service.dart';
@@ -138,6 +140,233 @@ class _SettingsPageState extends State<SettingsPage> {
             );
           }).toList(),
         ),
+      ),
+    );
+  }
+
+  void _showSiriShortcutsSheet(BuildContext context, bool isDark) {
+    final medProvider = context.read<MedicationProvider>();
+    final activeCount = medProvider.activeMedicationCount;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+          decoration: BoxDecoration(
+            color: isDark ? const Color(0xFF0F172A) : Colors.white,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          child: SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: isDark ? Colors.white24 : Colors.black12,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
+                            colors: [Color(0xFFEA580C), Color(0xFFF97316)],
+                          ),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: const Icon(Icons.graphic_eq_rounded, color: Colors.white, size: 24),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Siri, Shortcuts & Spotlight',
+                              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '$activeCount medications indexed in Siri & Spotlight',
+                              style: const TextStyle(fontSize: 12, color: Colors.grey),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF10B981).withValues(alpha: 0.15),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Text(
+                          'LIVE',
+                          style: TextStyle(
+                            color: Color(0xFF10B981),
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  Text(
+                    'Say any of these natural phrases to Siri on your iPhone, Apple Watch, or HomePod without setting up anything manually:',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: isDark ? Colors.white70 : Colors.black87,
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  _buildSiriPhraseItem(
+                    phrase: '"Hey Siri, log my next dose in MedDay Flow"',
+                    description: 'Instantly marks your next scheduled dose as taken with a native SwiftUI confirmation card.',
+                    icon: Icons.check_circle_outline_rounded,
+                    isDark: isDark,
+                  ),
+                  const SizedBox(height: 10),
+                  _buildSiriPhraseItem(
+                    phrase: '"Hey Siri, log [Med Name] in MedDay Flow"',
+                    description: 'Directly logs a specific prescription name from your active cabinet with drug interaction guards.',
+                    icon: Icons.medication_rounded,
+                    isDark: isDark,
+                  ),
+                  const SizedBox(height: 10),
+                  _buildSiriPhraseItem(
+                    phrase: '"Hey Siri, what medications are due in MedDay Flow?"',
+                    description: 'Reads your remaining doses, scheduled times, and daily adherence progress ring.',
+                    icon: Icons.schedule_rounded,
+                    isDark: isDark,
+                  ),
+                  const SizedBox(height: 10),
+                  _buildSiriPhraseItem(
+                    phrase: '"Hey Siri, add a task in MedDay Flow"',
+                    description: 'Instantly adds a health routine or reminder task directly to your daily to-do planner.',
+                    icon: Icons.checklist_rounded,
+                    isDark: isDark,
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF6366F1).withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: const Color(0xFF6366F1).withValues(alpha: 0.2),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.bedtime_rounded, size: 18, color: Color(0xFF6366F1)),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'iOS Focus Filter Ready: Connects to Sleep & Work Focus to quiet non-urgent items while prioritizing doses.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: isDark ? Colors.white70 : const Color(0xFF3730A3),
+                              height: 1.3,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  if (!kIsWeb && Platform.isIOS)
+                    TactilePressScale(
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF2563EB),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                          icon: const Icon(Icons.launch_rounded, size: 18),
+                          label: const Text(
+                            'Open Apple Shortcuts App',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                          ),
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            NativeSiriService.openShortcutsApp();
+                          },
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSiriPhraseItem({
+    required String phrase,
+    required String description,
+    required IconData icon,
+    required bool isDark,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.06),
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 18, color: const Color(0xFFEA580C)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  phrase,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFFEA580C),
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  description,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: isDark ? Colors.white60 : Colors.black54,
+                    height: 1.3,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -683,6 +912,27 @@ class _SettingsPageState extends State<SettingsPage> {
                           MaterialPageRoute(builder: (_) => const SyncIntegrationsPage()),
                         );
                       },
+                    ),
+                    const Divider(height: 1, indent: 56),
+                    ListTile(
+                      leading: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF97316).withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(Icons.mic_rounded, color: Color(0xFFF97316), size: 20),
+                      ),
+                      title: const Text('Siri & Apple Shortcuts', style: TextStyle(fontWeight: FontWeight.w600)),
+                      subtitle: Text(
+                        'Voice logging & hands-free schedule check',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: isDark ? Colors.white60 : Colors.black54,
+                        ),
+                      ),
+                      trailing: const Icon(Icons.chevron_right, size: 20),
+                      onTap: () => _showSiriShortcutsSheet(context, isDark),
                     ),
                   ],
                 ),

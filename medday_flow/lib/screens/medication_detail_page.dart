@@ -1,10 +1,13 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:medday_flow/models/tapering_model.dart';
 import 'package:medday_flow/providers/auth_provider.dart' as app_auth;
 import 'package:medday_flow/providers/medication_provider.dart';
 import 'package:medday_flow/screens/add_medication_page.dart';
+import 'package:medday_flow/services/drug_interaction_service.dart';
 import 'package:medday_flow/services/medication_analytics_service.dart';
 import 'package:medday_flow/services/medication_pdf_report_service.dart';
 import 'package:medday_flow/widgets/charts/custom_charts.dart';
+import 'package:medday_flow/widgets/drug_safety_card.dart';
 import 'package:medday_flow/utils/medication_model/frequency_and_dosage.dart';
 import 'package:medday_flow/utils/medication_model/medication_intake.dart';
 import 'package:medday_flow/utils/medication_model/medication_model.dart';
@@ -19,11 +22,13 @@ import 'package:medday_flow/services/custom_state_management.dart';
 class MedicationDetailPage extends StatefulWidget {
   final Medication medication;
   final int initialTabIndex;
+  final List<MedicationIntake>? initialHistory;
 
   const MedicationDetailPage({
     super.key,
     required this.medication,
     this.initialTabIndex = 0,
+    this.initialHistory,
   });
 
   @override
@@ -44,7 +49,12 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
       vsync: this,
       initialIndex: widget.initialTabIndex,
     );
-    _loadIntakeHistory();
+    if (widget.initialHistory != null) {
+      _history = List.from(widget.initialHistory!);
+      _isLoadingHistory = false;
+    } else {
+      _loadIntakeHistory();
+    }
   }
 
   @override
@@ -146,7 +156,11 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
     return Scaffold(
       backgroundColor: isDark ? const Color(0xFF121212) : const Color(0xFFF6F8FA),
       appBar: AppBar(
-        title: Text(widget.medication.name),
+        title: Text(
+          widget.medication.name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         elevation: 0,
         backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
         actions: [
@@ -174,7 +188,7 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
             ),
             IconButton(
               icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
-              tooltip: 'Delete',
+              tooltip: 'Delete Medication',
               onPressed: () => _confirmDelete(medProvider),
             ),
           ],
@@ -184,11 +198,60 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
           indicatorColor: medColor,
           labelColor: medColor,
           unselectedLabelColor: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+          tabAlignment: TabAlignment.fill,
           tabs: const [
-            Tab(text: 'Overview', icon: Icon(Icons.dashboard_outlined, size: 20)),
-            Tab(text: 'Analytics', icon: Icon(Icons.insights_rounded, size: 20)),
-            Tab(text: 'History', icon: Icon(Icons.history_rounded, size: 20)),
-            Tab(text: 'Schedule', icon: Icon(Icons.alarm_on_rounded, size: 20)),
+            Tab(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.dashboard_outlined, size: 18),
+                    SizedBox(height: 2),
+                    Text('Overview'),
+                  ],
+                ),
+              ),
+            ),
+            Tab(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.insights_rounded, size: 18),
+                    SizedBox(height: 2),
+                    Text('Analytics'),
+                  ],
+                ),
+              ),
+            ),
+            Tab(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.history_rounded, size: 18),
+                    SizedBox(height: 2),
+                    Text('History'),
+                  ],
+                ),
+              ),
+            ),
+            Tab(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.alarm_on_rounded, size: 18),
+                    SizedBox(height: 2),
+                    Text('Schedule'),
+                  ],
+                ),
+              ),
+            ),
           ],
         ),
       ),
@@ -273,24 +336,27 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
                   children: [
                     if (widget.medication.medicationClass != null &&
                         widget.medication.medicationClass!.trim().isNotEmpty) ...[
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: (isDark ? Colors.purple.shade900 : Colors.purple.shade50),
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(
-                            color: Colors.purple.withValues(alpha: 0.3),
-                            width: 0.8,
+                      Tooltip(
+                        message: "Automatically detected from the active chemical formula",
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: (isDark ? Colors.purple.shade900 : Colors.purple.shade50),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: Colors.purple.withValues(alpha: 0.3),
+                              width: 0.8,
+                            ),
                           ),
-                        ),
-                        child: Text(
-                          widget.medication.medicationClass!,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: isDark ? Colors.purple.shade200 : Colors.purple.shade800,
+                          child: Text(
+                            widget.medication.medicationClass!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: isDark ? Colors.purple.shade200 : Colors.purple.shade800,
+                            ),
                           ),
                         ),
                       ),
@@ -347,6 +413,49 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
                         fontWeight: FontWeight.w500,
                       ),
                     ),
+                    if (schedule != null && schedule.isTapering) ...[
+                      const SizedBox(height: 4),
+                      Builder(builder: (ctx) {
+                        final active = schedule.getActiveTaperingStep(DateTime.now());
+                        return Tooltip(
+                          message: "Automatically adjusts dosage across multi-week step-down/up phases",
+                          child: Text(
+                            active != null ? active.label : 'Tapering (${schedule.taperingSteps!.length} phases)',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFF2563EB),
+                            ),
+                          ),
+                        );
+                      }),
+                    ],
+                    if (schedule != null && schedule.isHabitStacked) ...[
+                      const SizedBox(height: 4),
+                      Tooltip(
+                        message: "Triggers a reminder when you complete the linked daily task",
+                        child: Row(
+                          children: [
+                            const Icon(Icons.link_rounded, size: 14, color: Color(0xFF0284C7)),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: Text(
+                                'Linked to: ${schedule.linkedTaskTitle ?? 'Daily Routine'}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFF0284C7),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     if (widget.medication.description != null &&
                         widget.medication.description!.isNotEmpty) ...[
                       const SizedBox(height: 6),
@@ -412,18 +521,21 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
                     ],
                   ),
                   const SizedBox(height: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.18),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      '${(analytics.adherenceRate * 100).toInt()}% Adherence',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 12,
+                  Tooltip(
+                    message: "Percentage of scheduled doses logged as taken",
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.18),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        '${(analytics.adherenceRate * 100).toInt()}% Adherence',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12,
+                        ),
                       ),
                     ),
                   ),
@@ -437,6 +549,7 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
                       icon: Icons.local_fire_department_rounded,
                       label: '${analytics.currentStreakDays}d Streak',
                       color: Colors.amberAccent,
+                      tooltip: "Consecutive waking days with 100% scheduled doses taken",
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -445,6 +558,7 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
                       icon: Icons.timer_outlined,
                       label: '${(analytics.onTimePercentage * 100).toInt()}% On-Time',
                       color: Colors.lightGreenAccent,
+                      tooltip: "Doses taken within ±30 minutes of their scheduled time",
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -453,6 +567,7 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
                       icon: Icons.medication_rounded,
                       label: '${analytics.totalScheduled} Total',
                       color: Colors.cyanAccent,
+                      tooltip: "Total scheduled intake events recorded for this medication",
                     ),
                   ),
                 ],
@@ -517,9 +632,13 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
                 children: [
                   Icon(Icons.science_rounded, size: 20, color: Theme.of(context).primaryColor),
                   const SizedBox(width: 8),
-                  const Text(
-                    'Formulation & Details',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  const Expanded(
+                    child: Text(
+                      'Formulation & Details',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    ),
                   ),
                 ],
               ),
@@ -615,6 +734,17 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
 
         const SizedBox(height: 16),
 
+        // Offline Drug Interaction & Timing Safety Card
+        _buildDrugSafetySection(),
+
+        // Routine-Anchored Habit Stacking Card
+        if (schedule != null && schedule.isHabitStacked)
+          _buildHabitStackSection(schedule),
+
+        // Visual Tapering & Titration Course Card
+        if (schedule != null && schedule.isTapering)
+          _buildTaperingCourseSection(schedule),
+
         // Quick Instructions & Notes Card
         if (schedule?.instructions != null && schedule!.instructions!.isNotEmpty)
           Container(
@@ -643,11 +773,272 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
     );
   }
 
+  Widget _buildDrugSafetySection() {
+    final medProvider = context.watch<MedicationProvider>();
+    final activeMeds = medProvider.medications;
+    final alerts = DrugInteractionService.evaluate(
+      candidate: widget.medication,
+      activeMedications: activeMeds,
+    );
+    if (alerts.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: DrugSafetyCard(alerts: alerts),
+    );
+  }
+
+  Widget _buildHabitStackSection(MedicationSchedule schedule) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+
+    final offsetText = switch (schedule.triggerOffsetMinutes) {
+      0 => 'Immediately upon completion',
+      > 0 => '${schedule.triggerOffsetMinutes} min after completion',
+      < 0 => '${schedule.triggerOffsetMinutes.abs()} min before routine',
+      _ => '',
+    };
+
+    return Tooltip(
+      message: "Triggers a reminder when you complete the linked daily task",
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 16),
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF0F9FF),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: const Color(0xFF0284C7).withValues(alpha: 0.3)),
+        ),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0284C7).withValues(alpha: 0.15),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.link_rounded, color: Color(0xFF0284C7), size: 20),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'ROUTINE-ANCHORED TRIGGER',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 0.6,
+                      color: Color(0xFF0284C7),
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Linked to "${schedule.linkedTaskTitle ?? 'Daily Routine'}"',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                  ),
+                  Text(
+                    offsetText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: isDark ? Colors.white60 : Colors.grey.shade600),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTaperingCourseSection(MedicationSchedule schedule) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final steps = schedule.taperingSteps ?? [];
+    if (steps.isEmpty) return const SizedBox.shrink();
+
+    final activeStep = schedule.getActiveTaperingStep(DateTime.now());
+    final isCompleted = schedule.isTaperingCompleted(DateTime.now());
+    final totalUnits = TaperingStep.calculateTotalUnits(steps);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFF2563EB).withValues(alpha: 0.3)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.03),
+            blurRadius: 8,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF2563EB).withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.stairs_rounded, color: Color(0xFF2563EB), size: 20),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Tapering & Titration Course',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                    ),
+                    Text(
+                      isCompleted
+                          ? 'Regimen Completed'
+                          : activeStep != null
+                              ? '${activeStep.label} (Current Phase)'
+                              : '${steps.length} Phases Scheduled',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: isCompleted ? const Color(0xFF10B981) : const Color(0xFF2563EB),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Tooltip(
+                message: "Automatically adjusts dosage across multi-week step-down/up phases",
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF2563EB).withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    '$totalUnits ${widget.medication.unit.name}s total',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFF2563EB),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          const Divider(height: 1),
+          const SizedBox(height: 12),
+          ...steps.map((step) {
+            final isCurrent = activeStep?.stepNumber == step.stepNumber;
+            final startStr = DateFormat('MMM d').format(step.startDate);
+            final endStr = DateFormat('MMM d').format(step.endDate);
+
+            return Container(
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: isCurrent
+                    ? const Color(0xFF2563EB).withValues(alpha: isDark ? 0.2 : 0.08)
+                    : (isDark ? Colors.white.withValues(alpha: 0.04) : const Color(0xFFF8FAFC)),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: isCurrent
+                      ? const Color(0xFF2563EB)
+                      : (isDark ? Colors.white12 : Colors.black12),
+                  width: isCurrent ? 1.5 : 1.0,
+                ),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 24,
+                    height: 24,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: isCurrent ? const Color(0xFF2563EB) : Colors.grey.withValues(alpha: 0.2),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Text(
+                      '${step.stepNumber}',
+                      style: TextStyle(
+                        color: isCurrent ? Colors.white : (isDark ? Colors.white70 : Colors.black87),
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          step.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: isCurrent ? FontWeight.bold : FontWeight.w600,
+                          ),
+                        ),
+                        Text(
+                          '$startStr – $endStr (${step.durationDays}d)',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '${step.totalUnits} ${widget.medication.unit.name}s',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: isCurrent ? const Color(0xFF2563EB) : Colors.grey,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }),
+        ],
+      ),
+    );
+  }
+
   Widget _buildStatRow(String label, String value, [Color? valueColor]) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: const TextStyle(fontSize: 13, color: Colors.grey)),
+        Flexible(
+          child: Text(
+            label,
+            style: const TextStyle(fontSize: 13, color: Colors.grey),
+          ),
+        ),
         const SizedBox(width: 12),
         Expanded(
           child: Text(
@@ -670,8 +1061,9 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
     required IconData icon,
     required String label,
     required Color color,
+    String? tooltip,
   }) {
-    return Container(
+    final chip = Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.12),
@@ -696,6 +1088,15 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
         ],
       ),
     );
+
+    if (tooltip != null) {
+      return Tooltip(
+        message: tooltip,
+        preferBelow: true,
+        child: chip,
+      );
+    }
+    return chip;
   }
 
   // ---------------------------------------------
@@ -847,6 +1248,7 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
                     ? const Color(0xFF10B981)
                     : (analytics.adherenceRate >= 0.6 ? const Color(0xFFF59E0B) : const Color(0xFFEF4444)),
                 isDark: isDark,
+                tooltip: "Percentage of scheduled doses logged as taken",
               ),
             ),
             const SizedBox(width: 10),
@@ -858,6 +1260,7 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
                 icon: Icons.timer_outlined,
                 color: const Color(0xFF3B82F6),
                 isDark: isDark,
+                tooltip: "Doses taken within ±30 minutes of their scheduled time",
               ),
             ),
           ],
@@ -873,6 +1276,7 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
                 icon: Icons.local_fire_department_rounded,
                 color: const Color(0xFFF97316),
                 isDark: isDark,
+                tooltip: "Consecutive waking days with 100% scheduled doses taken",
               ),
             ),
             const SizedBox(width: 10),
@@ -884,6 +1288,7 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
                 icon: Icons.medication_rounded,
                 color: const Color(0xFF8B5CF6),
                 isDark: isDark,
+                tooltip: "Total cumulative medication dosage consumed",
               ),
             ),
           ],
@@ -911,10 +1316,15 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text(
-                    'Intake Status Breakdown',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  const Expanded(
+                    child: Text(
+                      'Intake Status Breakdown',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   Text(
                     '$totalDoses Total Events',
                     style: TextStyle(
@@ -1039,10 +1449,15 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text(
-                    '14-Day Adherence Trend',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  const Expanded(
+                    child: Text(
+                      '14-Day Adherence Trend',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   Text(
                     'Daily Compliance',
                     style: TextStyle(
@@ -1128,10 +1543,15 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text(
-                    'Dosing Punctuality & Timing',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  const Expanded(
+                    child: Text(
+                      'Dosing Punctuality & Timing',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                     decoration: BoxDecoration(
@@ -1293,9 +1713,14 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Circadian Routine Windows',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              const Tooltip(
+                message: "Late-night doses before your waking-day cutoff stay grouped with today's cycle",
+                child: Text(
+                  'Circadian Routine Windows',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
               ),
               const SizedBox(height: 4),
               Text(
@@ -1393,9 +1818,13 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
                 children: [
                   Icon(Icons.lightbulb_outline_rounded, color: Color(0xFF10B981), size: 20),
                   SizedBox(width: 8),
-                  Text(
-                    'Clinical Insights & Observations',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  Expanded(
+                    child: Text(
+                      'Clinical Insights & Observations',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    ),
                   ),
                 ],
               ),
@@ -1435,8 +1864,9 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
     required IconData icon,
     required Color color,
     required bool isDark,
+    String? tooltip,
   }) {
-    return Container(
+    final card = Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
@@ -1455,20 +1885,27 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                title,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
-                  fontWeight: FontWeight.w600,
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
+              const SizedBox(width: 4),
               Icon(icon, color: color, size: 20),
             ],
           ),
           const SizedBox(height: 8),
           Text(
             value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontSize: 22,
               fontWeight: FontWeight.bold,
@@ -1478,6 +1915,8 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
           const SizedBox(height: 3),
           Text(
             subtitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontSize: 11,
               color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
@@ -1486,6 +1925,14 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
         ],
       ),
     );
+
+    if (tooltip != null) {
+      return Tooltip(
+        message: tooltip,
+        child: card,
+      );
+    }
+    return card;
   }
 
   Widget _buildStatusLegendChip({
@@ -1528,14 +1975,19 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                color: isDark ? Colors.grey.shade300 : Colors.grey.shade800,
-                fontWeight: FontWeight.w500,
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: isDark ? Colors.grey.shade300 : Colors.grey.shade800,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
             ),
+            const SizedBox(width: 8),
             Text(
               '$count doses (${(pct * 100).toInt()}%)',
               style: TextStyle(
@@ -1598,10 +2050,15 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                '${_history.length} Recorded Intakes',
-                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+              Expanded(
+                child: Text(
+                  '${_history.length} Recorded Intakes',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                ),
               ),
+              const SizedBox(width: 8),
               OutlinedButton.icon(
                 icon: const Icon(Icons.picture_as_pdf_rounded, size: 16),
                 label: const Text('Export PDF'),
@@ -1913,8 +2370,22 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(label, style: const TextStyle(color: Colors.grey, fontSize: 14)),
-        Text(value, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+        Flexible(
+          child: Text(
+            label,
+            style: const TextStyle(color: Colors.grey, fontSize: 14),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Text(
+            value,
+            textAlign: TextAlign.end,
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+          ),
+        ),
       ],
     );
   }

@@ -17,6 +17,9 @@ class Medication {
   final String icon;
   final DateTime createdAt;
   final bool isActive;
+  final String? linkedTaskId;
+  final String? linkedTaskTitle;
+  final int triggerOffsetMinutes;
 
   Medication({
     String? medicationId,
@@ -32,9 +35,14 @@ class Medication {
     this.icon = '💊',
     DateTime? createdAt,
     this.isActive = true,
+    this.linkedTaskId,
+    this.linkedTaskTitle,
+    this.triggerOffsetMinutes = 0,
   })  : medicationId =
             medicationId ?? 'med_${DateTime.now().millisecondsSinceEpoch}',
         createdAt = createdAt ?? DateTime.now();
+
+  bool get isHabitStacked => linkedTaskId != null && linkedTaskId!.isNotEmpty;
 
   Medication copyWith({
     String? medicationId,
@@ -50,6 +58,9 @@ class Medication {
     String? icon,
     DateTime? createdAt,
     bool? isActive,
+    String? linkedTaskId,
+    String? linkedTaskTitle,
+    int? triggerOffsetMinutes,
   }) {
     return Medication(
       medicationId: medicationId ?? this.medicationId,
@@ -65,6 +76,9 @@ class Medication {
       icon: icon ?? this.icon,
       createdAt: createdAt ?? this.createdAt,
       isActive: isActive ?? this.isActive,
+      linkedTaskId: linkedTaskId ?? this.linkedTaskId,
+      linkedTaskTitle: linkedTaskTitle ?? this.linkedTaskTitle,
+      triggerOffsetMinutes: triggerOffsetMinutes ?? this.triggerOffsetMinutes,
     );
   }
 
@@ -83,6 +97,9 @@ class Medication {
       'icon': icon,
       'createdAt': Timestamp.fromDate(createdAt.toUtc()),
       'isActive': isActive,
+      'linkedTaskId': linkedTaskId,
+      'linkedTaskTitle': linkedTaskTitle,
+      'triggerOffsetMinutes': triggerOffsetMinutes,
     };
   }
 
@@ -111,6 +128,9 @@ class Medication {
       icon: map['icon'] as String? ?? '💊',
       createdAt: parseCreatedAt(map['createdAt']),
       isActive: map['isActive'] as bool? ?? true,
+      linkedTaskId: map['linkedTaskId'] as String?,
+      linkedTaskTitle: map['linkedTaskTitle'] as String?,
+      triggerOffsetMinutes: (map['triggerOffsetMinutes'] as num?)?.toInt() ?? 0,
     );
   }
 

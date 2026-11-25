@@ -9,6 +9,9 @@ import 'package:medday_flow/models/care_circle_model.dart';
 import 'package:medday_flow/services/sync/sync_manager.dart';
 import 'package:medday_flow/services/personalization_service.dart';
 import 'package:medday_flow/services/analytics_service.dart';
+import 'package:medday_flow/models/drug_interaction_model.dart';
+import 'package:medday_flow/services/drug_interaction_service.dart';
+import 'package:medday_flow/services/native_siri_service.dart';
 import 'package:medday_flow/utils/catalog.dart';
 import 'package:flutter/material.dart';
 
@@ -73,6 +76,19 @@ class MedicationProvider extends ChangeNotifier {
   bool get isLoading => _isLoading;
   bool get isInitialLoading => _isInitialLoading;
   String? get errorMessage => _errorMessage;
+  int get activeMedicationCount => _medications.where((m) => m.isActive).length;
+
+  @visibleForTesting
+  void setTestData({
+    List<Medication>? medications,
+    List<MedicationSchedule>? schedules,
+    List<MedicationIntake>? intakes,
+  }) {
+    if (medications != null) _medications = List.from(medications);
+    if (schedules != null) _schedules = List.from(schedules);
+    if (intakes != null) _selectedDateIntakes = List.from(intakes);
+    notifyListeners();
+  }
 
   // Active Profile Getters
   ActiveProfileContext get activeProfile => _activeProfile;
@@ -155,6 +171,192 @@ class MedicationProvider extends ChangeNotifier {
     return null;
   }
 
+  /// Returns the immediate pending or upcoming intake to be taken next
+  MedicationIntake? get dueNextIntake {
+    final pending = _selectedDateIntakes
+        .where((i) => i.status == IntakeStatus.pending)
+        .toList();
+    if (pending.isNotEmpty) {
+      pending.sort((a, b) => a.scheduledTime.compareTo(b.scheduledTime));
+      return pending.first;
+    }
+    return nextUpcomingIntake;
+  }
+
+  /// Syncs current medication catalog, Due Next dose, and adherence metrics to native UserDefaults
+  Future<void> syncSiriSnapshot() async {
+    final next = dueNextIntake;
+    final remaining = pendingIntakesCount;
+    String? dueNextTime;
+    if (next != null) {
+      final hour = next.scheduledTime.hour;
+      final minute = next.scheduledTime.minute.toString().padLeft(2, '0');
+      final period = hour >= 12 ? 'PM' : 'AM';
+      final formattedHour = hour > 12 ? hour - 12 : (hour == 0 ? 12 : hour);
+      dueNextTime = '$formattedHour:$minute $period';
+    }
+
+    String? dueNextSafety;
+    String? dueNextColor;
+    if (next != null) {
+      final alerts = DrugInteractionService.evaluate(
+        candidate: next.schedule.medication,
+        activeMedications: _medications,
+      );
+      if (alerts.isNotEmpty) {
+        dueNextSafety = alerts.first.description;
+      }
+      dueNextColor = next.schedule.medication.color;
+    }
+
+    final now = DateTime.now();
+    final activeMedsList = _medications.where((m) => m.isActive).map((m) {
+      final alerts = DrugInteractionService.evaluate(
+        candidate: m,
+        activeMedications: _medications,
+      );
+      final safetyText = alerts.isNotEmpty ? alerts.first.description : '';
+
+      final foodAlerts = alerts.where((a) => a.type == InteractionType.foodSpacing);
+      final mealRule = foodAlerts.isNotEmpty
+          ? foodAlerts.first.recommendation
+          : (m.description ?? '');
+
+      final intakesForMed = _selectedDateIntakes
+          .where((i) => i.schedule.medication.medicationId == m.medicationId)
+          .toList();
+
+      final isTakenToday = intakesForMed.isNotEmpty &&
+          intakesForMed.every((i) => i.status == IntakeStatus.taken);
+
+      final pendingIntakes = intakesForMed
+          .where((i) => i.status == IntakeStatus.pending)
+          .toList()
+        ..sort((a, b) => a.scheduledTime.compareTo(b.scheduledTime));
+
+      final nextPending = pendingIntakes.isNotEmpty ? pendingIntakes.first : null;
+      final isDueNow = nextPending != null &&
+          nextPending.scheduledTime.difference(now).inMinutes.abs() <= 60;
+
+      String nextTimeFormatted = '';
+      if (nextPending != null) {
+        final hour = nextPending.scheduledTime.hour;
+        final minute = nextPending.scheduledTime.minute.toString().padLeft(2, '0');
+        final period = hour >= 12 ? 'PM' : 'AM';
+        final formattedHour = hour > 12 ? hour - 12 : (hour == 0 ? 12 : hour);
+        nextTimeFormatted = '$formattedHour:$minute $period';
+      }
+
+      return {
+        'id': m.medicationId,
+        'name': m.name,
+        'formula': m.formula ?? '',
+        'dosage': '${m.dosage.toStringAsFixed(0)} ${m.unit.name}',
+        'instructions': m.description ?? '',
+        'colorHex': m.color,
+        'mealRule': mealRule,
+        'safetyNote': safetyText,
+        'isDueNow': isDueNow,
+        'nextTimeFormatted': nextTimeFormatted,
+        'isTakenToday': isTakenToday,
+      };
+    }).toList();
+
+    await NativeSiriService.syncSnapshot(
+      medications: activeMedsList,
+      dueNextId: next?.schedule.medication.medicationId,
+      dueNextName: next?.schedule.medication.name,
+      dueNextDosage: next != null
+          ? '${next.schedule.medication.dosage.toStringAsFixed(0)} ${next.schedule.medication.unit.name}'
+          : null,
+      dueNextTime: dueNextTime,
+      dueNextSafety: dueNextSafety,
+      dueNextColor: dueNextColor,
+      remainingCount: remaining,
+      takenCount: takenIntakesCount,
+      totalCount: totalIntakesCount,
+      adherenceRate: adherencePercentage,
+      dependentName: _activeProfile.isDependent ? _activeProfile.displayName : null,
+    );
+  }
+
+  /// Logs or skips a dose triggered by Siri voice command or background AppIntent
+  Future<void> logVoiceDoseAction({
+    required String medId,
+    required String action, // 'take' or 'skip'
+    DateTime? takenAt,
+  }) async {
+    final actualTime = takenAt ?? DateTime.now();
+    final targetStatus = action == 'skip' ? IntakeStatus.skipped : IntakeStatus.taken;
+
+    final pendingMatches = _selectedDateIntakes
+        .where(
+          (i) =>
+              i.schedule.medication.medicationId == medId &&
+              i.status == IntakeStatus.pending,
+        )
+        .toList();
+
+    if (pendingMatches.isNotEmpty) {
+      pendingMatches.sort((a, b) => a.scheduledTime.compareTo(b.scheduledTime));
+      await markIntake(
+        intake: pendingMatches.first,
+        status: targetStatus,
+        actualTime: actualTime,
+      );
+      await syncSiriSnapshot();
+      return;
+    }
+
+    // Fallback: match any schedule for this medication
+    final sched = _schedules.cast<MedicationSchedule?>().firstWhere(
+      (s) => s?.medication.medicationId == medId,
+      orElse: () => null,
+    );
+
+    if (sched != null) {
+      final now = DateTime.now();
+      final syntheticIntake = MedicationIntake(
+        intakeId: '${sched.scheduleId}_${now.millisecondsSinceEpoch}',
+        schedule: sched,
+        scheduledTime: now,
+        status: targetStatus,
+        actualTime: actualTime,
+      );
+      await markIntake(
+        intake: syntheticIntake,
+        status: targetStatus,
+        actualTime: actualTime,
+      );
+      await syncSiriSnapshot();
+    }
+  }
+
+  /// Logs a dose triggered by Siri voice command (take)
+  Future<void> logVoiceDose({
+    required String medId,
+    DateTime? takenAt,
+  }) => logVoiceDoseAction(medId: medId, action: 'take', takenAt: takenAt);
+
+  /// Drains offline voice actions (take/skip) queued while the app was closed and syncs to Firestore
+  Future<int> drainAndProcessSiriLogs({
+    Future<void> Function(String taskTitle)? onTaskAdded,
+    dynamic taskProvider,
+  }) async {
+    return await NativeSiriService.processDrainedActions(
+      onDoseAction: (medId, action, time) async {
+        await logVoiceDoseAction(medId: medId, action: action, takenAt: time);
+      },
+      onTaskAdded: (title) async {
+        if (onTaskAdded != null) {
+          await onTaskAdded(title);
+        } else if (taskProvider != null) {
+          await taskProvider.addVoiceTask(title);
+        }
+      },
+    );
+  }
+
   // Adherence Stats for Selected Date
   int get totalIntakesCount => _selectedDateIntakes.length;
   int get takenIntakesCount =>
@@ -214,6 +416,8 @@ class MedicationProvider extends ChangeNotifier {
         _initialLoadingTimeout?.cancel();
         _initialLoadingTimeout = null;
         notifyListeners();
+        drainAndProcessSiriLogs();
+        syncSiriSnapshot();
       }
     }
   }
@@ -558,6 +762,7 @@ class MedicationProvider extends ChangeNotifier {
     _selectedDateIntakes = resolvedIntakes;
     notifyListeners();
     refreshPersonalizationInsights();
+    syncSiriSnapshot();
   }
 
   Future<void> _autoMarkMissedInFirestore(MedicationIntake intake) async {
@@ -611,7 +816,6 @@ class MedicationProvider extends ChangeNotifier {
     DateTime? actualTime,
     String? notes,
   }) async {
-    if (_userId == null) return;
     if (isCurrentProfileReadOnly) {
       debugPrint('⚠️ Cannot mark intake in read-only caregiver view');
       return;
@@ -645,6 +849,8 @@ class MedicationProvider extends ChangeNotifier {
       _selectedDateIntakes.add(updated);
     }
     notifyListeners();
+
+    if (_userId == null) return;
 
     // Persist to Firestore: targetDoc/medications/{medId}/intakes/{intakeId}
     try {
@@ -701,9 +907,13 @@ class MedicationProvider extends ChangeNotifier {
           .doc(medication.medicationId);
       await medRef.set(medication.toMap(), SetOptions(merge: true));
 
-      // 2. Save schedule document
+      // 2. Save schedule document (explicitly delete endDate in Firestore if cleared/null)
       final schedRef = userDoc.collection('schedules').doc(schedule.scheduleId);
-      await schedRef.set(schedule.toMap(), SetOptions(merge: true));
+      final scheduleMap = schedule.toMap();
+      if (schedule.endDate == null) {
+        scheduleMap['endDate'] = FieldValue.delete();
+      }
+      await schedRef.set(scheduleMap, SetOptions(merge: true));
 
       // 3. Update local collections
       final medIdx = _medications.indexWhere(

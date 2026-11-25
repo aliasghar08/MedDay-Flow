@@ -7,6 +7,8 @@ import Network
 @main
 @objc class AppDelegate: FlutterAppDelegate {
 
+  static weak var shared: AppDelegate?
+
   // 1. Create a shared Flutter Engine
   lazy var flutterEngine = FlutterEngine(name: "medday_flow_engine")
 
@@ -20,6 +22,7 @@ import Network
   private var timezoneChannel: FlutterMethodChannel?
   private var connectivityChannel: FlutterMethodChannel?
   private var shareChannel: FlutterMethodChannel?
+  private var siriChannel: FlutterMethodChannel?
   private let pathMonitor = NWPathMonitor()
   private let monitorQueue = DispatchQueue(label: "medday_flow.network_monitor")
   private var currentConnectivityStatus: String = "wifi"
@@ -44,6 +47,11 @@ import Network
     application.registerForRemoteNotifications()
     startNetworkMonitoring()
     setupMethodChannels(messenger: flutterEngine.binaryMessenger)
+
+    AppDelegate.shared = self
+    if #available(iOS 16.0, *) {
+      MedDayAppShortcuts.updateAppShortcutParameters()
+    }
 
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
@@ -208,6 +216,11 @@ import Network
       default:
         result(FlutterMethodNotImplemented)
       }
+    }
+
+    siriChannel = FlutterMethodChannel(name: "daily_planner/native_siri", binaryMessenger: messenger)
+    siriChannel?.setMethodCallHandler { [weak self] call, result in
+      self?.handleSiriCalls(call: call, result: result)
     }
   }
 
@@ -742,6 +755,156 @@ import Network
     controller.present(activityVC, animated: true) {
       result(true)
     }
+  }
+
+  // MARK: - Native Siri & App Intents Handler
+
+  private func handleSiriCalls(call: FlutterMethodCall, result: @escaping FlutterResult) {
+    switch call.method {
+    case "syncSiriSnapshot":
+      guard let args = call.arguments as? [String: Any] else {
+        result(FlutterError(code: "INVALID_ARGS", message: "Arguments must be a Map", details: nil))
+        return
+      }
+      let defaults = UserDefaults.standard
+
+      // 1. Sync active medication catalog for AppEntity query & Spotlight search
+      if let medications = args["medications"] as? [[String: Any]] {
+        defaults.set(medications, forKey: "siri_active_medications")
+        if #available(iOS 16.0, *) {
+          MedDaySpotlightIndexer.indexMedications(medications)
+        }
+      }
+
+      // 2. Sync Due Next metadata
+      if let dueNextId = args["dueNextId"] as? String {
+        defaults.set(dueNextId, forKey: "siri_due_next_id")
+      } else {
+        defaults.removeObject(forKey: "siri_due_next_id")
+      }
+      if let dueNextName = args["dueNextName"] as? String {
+        defaults.set(dueNextName, forKey: "siri_due_next_name")
+      } else {
+        defaults.removeObject(forKey: "siri_due_next_name")
+      }
+      if let dueNextDosage = args["dueNextDosage"] as? String {
+        defaults.set(dueNextDosage, forKey: "siri_due_next_dosage")
+      } else {
+        defaults.removeObject(forKey: "siri_due_next_dosage")
+      }
+      if let dueNextTime = args["dueNextTime"] as? String {
+        defaults.set(dueNextTime, forKey: "siri_due_next_time")
+      } else {
+        defaults.removeObject(forKey: "siri_due_next_time")
+      }
+      if let dueNextSafety = args["dueNextSafety"] as? String {
+        defaults.set(dueNextSafety, forKey: "siri_due_next_safety")
+      } else {
+        defaults.removeObject(forKey: "siri_due_next_safety")
+      }
+      if let dueNextColor = args["dueNextColor"] as? String {
+        defaults.set(dueNextColor, forKey: "siri_due_next_color")
+      } else {
+        defaults.removeObject(forKey: "siri_due_next_color")
+      }
+
+      // 3. Sync Daily Adherence & Dependent context
+      let remainingCount = args["remainingCount"] as? Int ?? 0
+      defaults.set(remainingCount, forKey: "siri_remaining_count")
+
+      let takenCount = args["takenCount"] as? Int ?? 0
+      defaults.set(takenCount, forKey: "siri_taken_count")
+
+      let totalCount = args["totalCount"] as? Int ?? 0
+      defaults.set(totalCount, forKey: "siri_total_count")
+
+      let adherenceRate = (args["adherenceRate"] as? NSNumber)?.doubleValue ?? 0.0
+      defaults.set(adherenceRate, forKey: "siri_adherence_rate")
+
+      if let depName = args["dependentName"] as? String {
+        defaults.set(depName, forKey: "siri_dependent_name")
+      } else {
+        defaults.removeObject(forKey: "siri_dependent_name")
+      }
+
+      if #available(iOS 16.0, *) {
+        MedDayAppShortcuts.updateAppShortcutParameters()
+      }
+
+      result(true)
+
+    case "drainPendingSiriActions", "drainPendingSiriLogs":
+      let defaults = UserDefaults.standard
+      var allActions: [[String: Any]] = []
+
+      if let actions = defaults.array(forKey: "siri_pending_actions") as? [[String: Any]] {
+        allActions.append(contentsOf: actions)
+        defaults.removeObject(forKey: "siri_pending_actions")
+      }
+
+      // Legacy fallback
+      if let logs = defaults.array(forKey: "siri_pending_dose_logs") as? [[String: Any]] {
+        for log in logs {
+          var mapped = log
+          mapped["actionType"] = "take"
+          allActions.append(mapped)
+        }
+        defaults.removeObject(forKey: "siri_pending_dose_logs")
+      }
+
+      result(allActions)
+
+    case "isSiriSupported":
+      if #available(iOS 16.0, *) {
+        result(true)
+      } else {
+        result(false)
+      }
+
+    case "openShortcutsApp":
+      if let url = URL(string: "shortcuts://"), UIApplication.shared.canOpenURL(url) {
+        UIApplication.shared.open(url, options: [:], completionHandler: { success in
+          result(success)
+        })
+      } else {
+        result(false)
+      }
+
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  func logDoseActionViaMethodChannel(medicationId: String, action: String) -> Bool {
+    guard let channel = siriChannel else { return false }
+    channel.invokeMethod("onSiriDoseAction", arguments: [
+      "medicationId": medicationId,
+      "action": action
+    ])
+    return true
+  }
+
+  func logDoseViaMethodChannel(medicationId: String) -> Bool {
+    return logDoseActionViaMethodChannel(medicationId: medicationId, action: "take")
+  }
+
+  func addTaskViaMethodChannel(title: String) -> Bool {
+    guard let channel = siriChannel else { return false }
+    channel.invokeMethod("onSiriTaskAdded", arguments: [
+      "title": title
+    ])
+    return true
+  }
+
+  func notifyFocusFilterChanged(hideNonUrgentTasks: Bool, prioritizeBedtimeMeds: Bool) {
+    siriChannel?.invokeMethod("onFocusFilterChanged", arguments: [
+      "hideNonUrgentTasks": hideNonUrgentTasks,
+      "prioritizeBedtimeMeds": prioritizeBedtimeMeds
+    ])
+  }
+
+  func openScheduleViaMethodChannel() {
+    siriChannel?.invokeMethod("navigateToSchedule", arguments: nil)
   }
 
 }

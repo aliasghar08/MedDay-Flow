@@ -44,6 +44,7 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
         title: Text("Analytics: ${widget.task.title}"),
         actions: [
           IconButton(
+            tooltip: 'Refresh analytics',
             icon: const Icon(Icons.refresh),
             onPressed: () {
               setState(() {

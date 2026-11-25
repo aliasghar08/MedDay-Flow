@@ -20,6 +20,14 @@ class MainNavigationShell extends StatefulWidget {
     this.testTabViews,
   });
 
+  /// Allows child widgets (such as MyHome mode switcher) to switch tabs programmatically.
+  static void switchTab(BuildContext context, int index) {
+    final state = context.findAncestorStateOfType<_MainNavigationShellState>();
+    if (state != null) {
+      state._onTabSelected(index);
+    }
+  }
+
   @override
   State<MainNavigationShell> createState() => _MainNavigationShellState();
 }
@@ -171,43 +179,53 @@ class _MainNavigationShellState extends State<MainNavigationShell>
         ? Colors.grey.shade400
         : const Color(0xFF64748B);
 
+    const tooltips = [
+      'Home & Daily Tasks',
+      'Medication Schedule & Intakes',
+      'Clinical Adherence & Insights',
+      'Settings & Profile',
+    ];
+
     return Expanded(
-      child: TactilePressScale(
-        onTap: () => _onTabSelected(index),
-        targetScale: 0.94,
-        duration: const Duration(milliseconds: 90),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // Pill indicator
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                decoration: BoxDecoration(
-                  color: isSelected
-                      ? activeColor.withValues(alpha: isDark ? 0.22 : 0.12)
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(20),
+      child: Tooltip(
+        message: index >= 0 && index < tooltips.length ? tooltips[index] : label,
+        child: TactilePressScale(
+          onTap: () => _onTabSelected(index),
+          targetScale: 0.94,
+          duration: const Duration(milliseconds: 90),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // Pill indicator
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: isSelected
+                        ? activeColor.withValues(alpha: isDark ? 0.22 : 0.12)
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Icon(
+                    isSelected ? filledIcon : outlinedIcon,
+                    size: 22,
+                    color: isSelected ? activeColor : inactiveColor,
+                  ),
                 ),
-                child: Icon(
-                  isSelected ? filledIcon : outlinedIcon,
-                  size: 22,
-                  color: isSelected ? activeColor : inactiveColor,
+                const SizedBox(height: 2),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                    color: isSelected ? activeColor : inactiveColor,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                  color: isSelected ? activeColor : inactiveColor,
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

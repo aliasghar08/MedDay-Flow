@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:medday_flow/providers/medication_provider.dart';
 import 'package:medday_flow/providers/task_provider.dart';
 import 'package:medday_flow/screens/itemdetailedit.dart';
 import 'package:medday_flow/screens/itemdetailpage.dart';
@@ -8,6 +9,7 @@ import 'package:medday_flow/utils/catalog.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:medday_flow/services/custom_state_management.dart';
 import 'package:medday_flow/services/native_share_service.dart';
@@ -126,6 +128,12 @@ class _ItemWidgetState extends State<ItemWidget> {
         newStatus,
         newStatus ? now : null,
       );
+      if (newStatus) {
+        context.read<TaskProvider>().checkHabitStackOnTaskCompleted(
+          task: widget.item,
+          medicationProvider: context.read<MedicationProvider>(),
+        );
+      }
     }
 
     try {
@@ -394,7 +402,7 @@ class _ItemWidgetState extends State<ItemWidget> {
           : (isDark ? Colors.white : const Color(0xFF0F172A)),
     );
 
-    return Container(
+    final card = Container(
       margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF1E293B) : Colors.white,
@@ -437,39 +445,48 @@ class _ItemWidgetState extends State<ItemWidget> {
                 Container(
                   width: 4,
                   height: 48,
-                  margin: const EdgeInsets.only(right: 12, top: 2),
+                  margin: const EdgeInsets.only(right: 8, top: 2),
                   decoration: BoxDecoration(
                     color: _isChecked ? Colors.grey.shade400 : typeColor,
                     borderRadius: BorderRadius.circular(2),
                   ),
                 ),
 
-                // 2. Interactive Checkbox
-                GestureDetector(
-                  onTap: _toggleCompleted,
-                  child: Container(
-                    margin: const EdgeInsets.only(right: 12, top: 4),
-                    width: 24,
-                    height: 24,
-                    decoration: BoxDecoration(
-                      color: _isChecked
-                          ? const Color(0xFF10B981)
-                          : Colors.transparent,
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: _isChecked
-                            ? const Color(0xFF10B981)
-                            : (isDark ? Colors.grey.shade600 : Colors.grey.shade400),
-                        width: 2,
+                // 2. Interactive Checkbox (44x44 minimum touch target)
+                Semantics(
+                  button: true,
+                  label: 'Mark "${task.title}" as ${_isChecked ? "incomplete" : "completed"}',
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _toggleCompleted,
+                    child: Container(
+                      width: 44,
+                      height: 44,
+                      alignment: Alignment.center,
+                      child: Container(
+                        width: 24,
+                        height: 24,
+                        decoration: BoxDecoration(
+                          color: _isChecked
+                              ? const Color(0xFF10B981)
+                              : Colors.transparent,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: _isChecked
+                                ? const Color(0xFF10B981)
+                                : (isDark ? Colors.grey.shade600 : Colors.grey.shade400),
+                            width: 2,
+                          ),
+                        ),
+                        child: _isChecked
+                            ? const Icon(
+                                Icons.check,
+                                size: 16,
+                                color: Colors.white,
+                              )
+                            : null,
                       ),
                     ),
-                    child: _isChecked
-                        ? const Icon(
-                            Icons.check,
-                            size: 16,
-                            color: Colors.white,
-                          )
-                        : null,
                   ),
                 ),
 
@@ -690,6 +707,54 @@ class _ItemWidgetState extends State<ItemWidget> {
           ),
         ),
       ),
+    );
+
+    return Dismissible(
+      key: ValueKey('dismiss_task_${task.docId ?? task.title}_${task.date?.millisecondsSinceEpoch}'),
+      direction: DismissDirection.startToEnd,
+      background: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        decoration: BoxDecoration(
+          color: const Color(0xFF10B981),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        alignment: Alignment.centerLeft,
+        child: const Row(
+          children: [
+            Icon(Icons.check_circle_rounded, color: Colors.white, size: 26),
+            SizedBox(width: 8),
+            Text(
+              "Complete",
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+                fontSize: 14,
+              ),
+            ),
+          ],
+        ),
+      ),
+      confirmDismiss: (direction) async {
+        HapticFeedback.mediumImpact();
+        await _toggleCompleted();
+        if (!context.mounted) return false;
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Task "${task.title}" updated'),
+            behavior: SnackBarBehavior.floating,
+            action: SnackBarAction(
+              label: 'Undo',
+              onPressed: () {
+                _toggleCompleted();
+              },
+            ),
+          ),
+        );
+        return false;
+      },
+      child: card,
     );
   }
 }

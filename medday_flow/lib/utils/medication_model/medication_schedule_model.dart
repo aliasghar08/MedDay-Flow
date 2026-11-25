@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:medday_flow/models/tapering_model.dart';
 import 'package:medday_flow/utils/medication_model/frequency_and_dosage.dart';
 import 'package:medday_flow/utils/medication_model/medication_intake.dart';
 import 'package:medday_flow/utils/medication_model/medication_model.dart';
@@ -16,6 +17,10 @@ class MedicationSchedule {
   final String? instructions;
   final int reminderMinutesBefore;
   final DateTime createdAt;
+  final String? linkedTaskId;
+  final String? linkedTaskTitle;
+  final int triggerOffsetMinutes;
+  final List<TaperingStep>? taperingSteps;
 
   MedicationSchedule({
     String? scheduleId,
@@ -29,15 +34,43 @@ class MedicationSchedule {
     this.instructions,
     this.reminderMinutesBefore = 15,
     DateTime? createdAt,
+    this.linkedTaskId,
+    this.linkedTaskTitle,
+    this.triggerOffsetMinutes = 0,
+    this.taperingSteps,
   })  : scheduleId =
             scheduleId ?? 'sched_${DateTime.now().millisecondsSinceEpoch}',
         createdAt = createdAt ?? DateTime.now();
+
+  bool get isHabitStacked => linkedTaskId != null && linkedTaskId!.isNotEmpty;
+  bool get isTapering => taperingSteps != null && taperingSteps!.isNotEmpty;
+
+  TaperingStep? getActiveTaperingStep(DateTime date) {
+    if (!isTapering) return null;
+    final norm = DateTime(date.year, date.month, date.day);
+    for (final step in taperingSteps!) {
+      if (step.containsDate(norm)) return step;
+    }
+    return null;
+  }
+
+  bool isTaperingCompleted(DateTime date) {
+    if (!isTapering) return false;
+    final norm = DateTime(date.year, date.month, date.day);
+    DateTime maxEnd = taperingSteps!.first.endDate;
+    for (final s in taperingSteps!) {
+      if (s.endDate.isAfter(maxEnd)) maxEnd = s.endDate;
+    }
+    final maxEndNorm = DateTime(maxEnd.year, maxEnd.month, maxEnd.day);
+    return norm.isAfter(maxEndNorm);
+  }
 
   MedicationSchedule copyWith({
     String? scheduleId,
     Medication? medication,
     DateTime? startDate,
     DateTime? endDate,
+    bool clearEndDate = false,
     MedicationFrequency? frequency,
     List<TimeOfDay>? timesPerDay,
     List<int>? daysOfWeek,
@@ -45,12 +78,16 @@ class MedicationSchedule {
     String? instructions,
     int? reminderMinutesBefore,
     DateTime? createdAt,
+    String? linkedTaskId,
+    String? linkedTaskTitle,
+    int? triggerOffsetMinutes,
+    List<TaperingStep>? taperingSteps,
   }) {
     return MedicationSchedule(
       scheduleId: scheduleId ?? this.scheduleId,
       medication: medication ?? this.medication,
       startDate: startDate ?? this.startDate,
-      endDate: endDate ?? this.endDate,
+      endDate: clearEndDate ? null : (endDate ?? this.endDate),
       frequency: frequency ?? this.frequency,
       timesPerDay: timesPerDay ?? this.timesPerDay,
       daysOfWeek: daysOfWeek ?? this.daysOfWeek,
@@ -59,6 +96,10 @@ class MedicationSchedule {
       reminderMinutesBefore:
           reminderMinutesBefore ?? this.reminderMinutesBefore,
       createdAt: createdAt ?? this.createdAt,
+      linkedTaskId: linkedTaskId ?? this.linkedTaskId,
+      linkedTaskTitle: linkedTaskTitle ?? this.linkedTaskTitle,
+      triggerOffsetMinutes: triggerOffsetMinutes ?? this.triggerOffsetMinutes,
+      taperingSteps: taperingSteps ?? this.taperingSteps,
     );
   }
 
@@ -89,6 +130,12 @@ class MedicationSchedule {
       return intakes;
     }
 
+    // If schedule is a tapering/titration schedule, resolve the active step
+    final activeStep = getActiveTaperingStep(date);
+    if (isTapering && activeStep == null) {
+      return intakes;
+    }
+
     // Generate intakes for each time of day
     for (final time in timesPerDay) {
       // If time is before circadian cutoff (e.g. 1:00 AM), it occurs on the calendar morning following this logical day
@@ -111,6 +158,8 @@ class MedicationSchedule {
         schedule: this,
         scheduledTime: scheduledTime,
         status: IntakeStatus.pending,
+        dosageTaken: activeStep?.dosageAmount,
+        notes: activeStep?.label,
       );
 
       intakes.add(intake);
@@ -177,6 +226,10 @@ class MedicationSchedule {
       'instructions': instructions,
       'reminderMinutesBefore': reminderMinutesBefore,
       'createdAt': Timestamp.fromDate(createdAt.toUtc()),
+      'linkedTaskId': linkedTaskId,
+      'linkedTaskTitle': linkedTaskTitle,
+      'triggerOffsetMinutes': triggerOffsetMinutes,
+      'taperingSteps': taperingSteps?.map((s) => s.toMap()).toList(),
     };
   }
 
@@ -244,6 +297,19 @@ class MedicationSchedule {
       );
     }
 
+    List<TaperingStep>? parseTaperingSteps(dynamic rawList) {
+      if (rawList is! List) return null;
+      final List<TaperingStep> results = [];
+      for (final item in rawList) {
+        if (item is Map<String, dynamic>) {
+          results.add(TaperingStep.fromMap(item));
+        } else if (item is Map) {
+          results.add(TaperingStep.fromMap(Map<String, dynamic>.from(item)));
+        }
+      }
+      return results.isEmpty ? null : results;
+    }
+
     return MedicationSchedule(
       scheduleId: docId ?? map['scheduleId'] ?? 'sched_${DateTime.now().millisecondsSinceEpoch}',
       medication: med,
@@ -259,6 +325,10 @@ class MedicationSchedule {
       instructions: map['instructions'],
       reminderMinutesBefore: map['reminderMinutesBefore'] ?? 15,
       createdAt: parseDate(map['createdAt']),
+      linkedTaskId: map['linkedTaskId'] as String?,
+      linkedTaskTitle: map['linkedTaskTitle'] as String?,
+      triggerOffsetMinutes: (map['triggerOffsetMinutes'] as num?)?.toInt() ?? 0,
+      taperingSteps: parseTaperingSteps(map['taperingSteps']),
     );
   }
 
