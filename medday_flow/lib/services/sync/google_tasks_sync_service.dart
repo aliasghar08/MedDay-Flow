@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math';
 import 'package:medday_flow/services/native_google_sign_in.dart';
 import 'package:medday_flow/services/sync/google_calendar_sync_service.dart';
@@ -7,7 +8,7 @@ import 'package:medday_flow/utils/catalog.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
-/// Service handling Google Tasks API v1 synchronization for Medday Flow tasks.
+/// Service handling Google Tasks API v1 synchronization for MedDay Flow tasks.
 ///
 /// Includes:
 /// - Exponential backoff with jitter for HTTP 429 (Too Many Requests) & 503 responses.
@@ -24,6 +25,10 @@ class GoogleTasksSyncService {
   /// Maximum operations allowed in a single Google Tasks batch request.
   static const int maxBatchSize = 50;
 
+  static http.Client? _sharedClient;
+  /// Shared persistent http.Client instance to reuse TCP/TLS sockets across sync passes
+  static http.Client get sharedClient => _sharedClient ??= http.Client();
+
   final http.Client _httpClient;
   final TokenRefreshCallback? _onTokenRefresh;
   final int maxRetries;
@@ -35,7 +40,7 @@ class GoogleTasksSyncService {
     TokenRefreshCallback? onTokenRefresh,
     this.maxRetries = 4,
     this.baseBackoffDelay = const Duration(milliseconds: 500),
-  })  : _httpClient = httpClient ?? http.Client(),
+  })  : _httpClient = httpClient ?? sharedClient,
         _onTokenRefresh = onTokenRefresh;
 
   /// Executes an HTTP request with:
@@ -106,13 +111,13 @@ class GoogleTasksSyncService {
     return Duration(milliseconds: exponentialMs + jitterMs);
   }
 
-  /// Converts a Medday Flow [Task] to a Google Tasks JSON payload
+  /// Converts a MedDay Flow [Task] to a Google Tasks JSON payload
   Map<String, dynamic> taskToGoogleTask(Task task) {
     final taskDate = task.date ?? task.createdAt;
 
     final payload = <String, dynamic>{
       'title': task.title,
-      'notes': '${task.detail}\n\n[Synced from Medday Flow | ID: ${task.docId ?? "local"}]',
+      'notes': '${task.detail}\n\n[Synced from MedDay Flow | ID: ${task.docId ?? "local"}]',
       'due': taskDate.toUtc().toIso8601String(),
       'status': task.isCompleted ? 'completed' : 'needsAction',
     };
@@ -124,7 +129,7 @@ class GoogleTasksSyncService {
     return payload;
   }
 
-  /// Converts a Google Task JSON map to a Medday Flow [Task]
+  /// Converts a Google Task JSON map to a MedDay Flow [Task]
   Task googleTaskToDailyPlannerTask(Map<String, dynamic> map) {
     final title = map['title'] as String? ?? 'Untitled Task';
     final notes = map['notes'] as String? ?? '';
@@ -144,7 +149,7 @@ class GoogleTasksSyncService {
 
     // Clean notes by removing the sync footer if present
     final cleanDetail = notes
-        .replaceAll(RegExp(r'\n\n\[Synced from (Daily Planner|Medday Flow).*\]'), '')
+        .replaceAll(RegExp(r'\n\n\[Synced from (Daily Planner|MedDay Flow|Medday Flow).*\]'), '')
         .trim();
 
     return Task(
@@ -217,7 +222,12 @@ class GoogleTasksSyncService {
           min(offset + maxBatchSize, tasks.length),
         );
         const boundary = 'batch_medday_tasks';
-        final batchBody = buildBatchPayload(chunk, boundary: boundary);
+        final String batchBody;
+        if (chunk.length >= 10) {
+          batchBody = await Isolate.run(() => buildBatchPayload(chunk, boundary: boundary));
+        } else {
+          batchBody = buildBatchPayload(chunk, boundary: boundary);
+        }
 
         try {
           final response = await _sendWithRetry(

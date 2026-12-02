@@ -114,28 +114,30 @@ class _CustomBarChartState extends State<CustomBarChart>
         return Column(
           children: [
             Expanded(
-              child: GestureDetector(
-                onTapDown: (details) => _handleTap(
-                  details.localPosition,
-                  totalWidth,
-                  chartDrawHeight,
-                ),
-                child: AnimatedBuilder(
-                  animation: _animation,
-                  builder: (context, child) {
-                    return CustomPaint(
-                      size: Size(totalWidth, chartDrawHeight),
-                      painter: _BarChartPainter(
-                        barGroups: widget.barGroups,
-                        progress: _animation.value,
-                        maxY: computedMaxY,
-                        minY: widget.minY ?? 0.0,
-                        showGrid: widget.showGrid,
-                        gridColor: widget.gridColor,
-                        touchedIndex: _touchedIndex,
-                      ),
-                    );
-                  },
+              child: RepaintBoundary(
+                child: GestureDetector(
+                  onTapDown: (details) => _handleTap(
+                    details.localPosition,
+                    totalWidth,
+                    chartDrawHeight,
+                  ),
+                  child: AnimatedBuilder(
+                    animation: _animation,
+                    builder: (context, child) {
+                      return CustomPaint(
+                        size: Size(totalWidth, chartDrawHeight),
+                        painter: _BarChartPainter(
+                          barGroups: widget.barGroups,
+                          progress: _animation.value,
+                          maxY: computedMaxY,
+                          minY: widget.minY ?? 0.0,
+                          showGrid: widget.showGrid,
+                          gridColor: widget.gridColor,
+                          touchedIndex: _touchedIndex,
+                        ),
+                      );
+                    },
+                  ),
                 ),
               ),
             ),

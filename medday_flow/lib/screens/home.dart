@@ -5,6 +5,7 @@ import 'package:medday_flow/providers/care_circle_provider.dart';
 import 'package:medday_flow/providers/auth_provider.dart' as app_auth;
 import 'package:medday_flow/providers/medication_provider.dart';
 import 'package:medday_flow/providers/task_provider.dart';
+import 'package:medday_flow/providers/sync_provider.dart';
 import 'package:medday_flow/screens/add_medication_page.dart';
 import 'package:medday_flow/screens/add_item_page.dart';
 import 'package:medday_flow/screens/medication_detail_page.dart';
@@ -17,6 +18,7 @@ import 'package:medday_flow/utils/item.dart';
 import 'package:medday_flow/utils/medication_model/frequency_and_dosage.dart';
 import 'package:medday_flow/utils/medication_model/medication_intake.dart';
 import 'package:medday_flow/widgets/ad_banner_widget.dart';
+import 'package:medday_flow/widgets/native_ad_card_widget.dart';
 import 'package:medday_flow/widgets/habit_stack_prompt_banner.dart';
 import 'package:medday_flow/widgets/medication_pill_graphic.dart';
 import 'package:medday_flow/widgets/premium_animations.dart';
@@ -71,6 +73,14 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
         await medProv.loadMedications(authProvider.user!.uid);
         if (!mounted) return;
         await medProv.refreshPersonalizationInsights(taskProv.tasks);
+        if (!mounted) return;
+        try {
+          final syncProv = context.read<SyncProvider>();
+          syncProv.scheduleStartupSync(
+            tasks: taskProv.tasks,
+            intakes: medProv.selectedDateIntakes,
+          );
+        } catch (_) {}
       }
     });
 
@@ -490,8 +500,8 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
         : 'Pick Date';
 
     return Container(
-      margin: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-      padding: const EdgeInsets.all(12),
+      margin: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+      padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF1E293B) : Colors.white,
         borderRadius: BorderRadius.circular(16),
@@ -712,8 +722,8 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
     final topItem = medProvider.topRankedItem;
 
     return Container(
-      margin: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-      padding: const EdgeInsets.all(18),
+      margin: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+      padding: const EdgeInsets.all(15),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
@@ -737,28 +747,35 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    formattedDate,
-                    style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.85),
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      formattedDate,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.85),
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    "Today's Overview",
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
+                    const SizedBox(height: 4),
+                    const Text(
+                      "Today's Overview",
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
+              const SizedBox(width: 12),
               // Circular Percentage Badge
               Stack(
                 alignment: Alignment.center,
@@ -1030,18 +1047,23 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
                     ),
                   ],
                 ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: statusColor.withValues(alpha: isDark ? 0.2 : 0.12),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    statusText,
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.bold,
-                      color: statusColor,
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: statusColor.withValues(alpha: isDark ? 0.2 : 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      statusText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: statusColor,
+                      ),
                     ),
                   ),
                 ),
@@ -1052,7 +1074,7 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
               children: [
                 // 3D Pill Graphic with Hero transition
                 Hero(
-                  tag: 'med_pill_${med.medicationId}',
+                  tag: 'med_pill_home_${intake.intakeId}',
                   child: MedicationPillGraphic(
                     shape: MedicationShape.fromString(med.shape),
                     primaryColor: medColor,
@@ -1564,7 +1586,7 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
@@ -1573,7 +1595,7 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
       child: TabBar(
         controller: _tabController,
         isScrollable: false,
-        labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+        labelPadding: const EdgeInsets.symmetric(horizontal: 4),
         indicator: BoxDecoration(
           color: isDark ? const Color(0xFF2563EB) : Colors.white,
           borderRadius: BorderRadius.circular(10),
@@ -1592,33 +1614,48 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
         unselectedLabelColor: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
         tabs: [
           Tab(
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text("All (${taskProvider.getTaskCount(TaskFilter.all)})"),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text("All (${taskProvider.getTaskCount(TaskFilter.all)})"),
+              ),
             ),
           ),
           Tab(
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text("Upcoming (${taskProvider.getTaskCount(TaskFilter.upcoming)})"),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text("Upcoming (${taskProvider.getTaskCount(TaskFilter.upcoming)})"),
+              ),
             ),
           ),
           Tab(
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text("Pending (${taskProvider.getTaskCount(TaskFilter.incomplete)})"),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text("Pending (${taskProvider.getTaskCount(TaskFilter.incomplete)})"),
+              ),
             ),
           ),
           Tab(
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text("Done (${taskProvider.getTaskCount(TaskFilter.completed)})"),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text("Done (${taskProvider.getTaskCount(TaskFilter.completed)})"),
+              ),
             ),
           ),
           Tab(
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text("Overdue (${taskProvider.getTaskCount(TaskFilter.overdue)})"),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text("Overdue (${taskProvider.getTaskCount(TaskFilter.overdue)})"),
+              ),
             ),
           ),
         ],
@@ -1674,40 +1711,41 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
       }
     }
 
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 40),
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(24, 12, 24, 96),
+      child: Center(
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Container(
-              padding: const EdgeInsets.all(20),
+              padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: iconColor.withValues(alpha: 0.1),
                 shape: BoxShape.circle,
               ),
-              child: Icon(icon, size: 48, color: iconColor),
+              child: Icon(icon, size: 32, color: iconColor),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 8),
             Text(
               title,
               style: TextStyle(
-                fontSize: 18,
+                fontSize: 16,
                 fontWeight: FontWeight.bold,
                 color: isDark ? Colors.white : const Color(0xFF0F172A),
               ),
               textAlign: TextAlign.center,
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 4),
             Text(
               subtitle,
               style: TextStyle(
-                fontSize: 14,
+                fontSize: 13,
                 color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
               ),
               textAlign: TextAlign.center,
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 12),
             if (!isSearching && filter == TaskFilter.all)
               FilledButton.icon(
                 onPressed: _navigateToAddTask,
@@ -1787,14 +1825,19 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      title,
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: -0.3,
+                    Expanded(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: -0.3,
+                        ),
                       ),
                     ),
+                    const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                       decoration: BoxDecoration(
@@ -1921,6 +1964,7 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
                           _buildDueNextQuickLogCard(medProvider),
                           _buildSmartInsightBanner(medProvider),
                           _buildInlineQuickAddBar(taskProvider, Theme.of(context).brightness == Brightness.dark),
+                          const NativeAdCardWidget(variant: NativeCardVariant.compact),
                           _buildSearchBar(),
                           _buildTabBar(taskProvider),
                         ],
@@ -1941,6 +1985,7 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
       floatingActionButton: user == null
           ? null
           : FloatingActionButton.extended(
+              heroTag: 'home_add_fab',
               onPressed: _showAddOptions,
               icon: const Icon(Icons.add),
               label: const Text("Add"),

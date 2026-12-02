@@ -327,7 +327,7 @@ class PushNotifications {
       final int notificationId = message.hashCode.abs() % 100000;
       await NativeAlarmHelper.showNow(
         id: notificationId,
-        title: message.notification?.title ?? 'Medday Flow',
+        title: message.notification?.title ?? 'MedDay Flow',
         body: message.notification?.body ?? 'New notification',
       );
     } catch (e) {
@@ -374,7 +374,7 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   if (message.notification != null) {
     await NativeAlarmHelper.showNow(
       id: message.hashCode.abs() % 100000,
-      title: message.notification!.title ?? 'Medday Flow',
+      title: message.notification!.title ?? 'MedDay Flow',
       body: message.notification!.body ?? 'New notification',
     );
   }

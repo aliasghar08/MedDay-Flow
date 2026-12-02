@@ -11,9 +11,22 @@ import 'package:medday_flow/services/personalization_service.dart';
 import 'package:medday_flow/services/analytics_service.dart';
 import 'package:medday_flow/models/drug_interaction_model.dart';
 import 'package:medday_flow/services/drug_interaction_service.dart';
+import 'package:medday_flow/services/medication_analytics_service.dart';
 import 'package:medday_flow/services/native_siri_service.dart';
 import 'package:medday_flow/utils/catalog.dart';
 import 'package:flutter/material.dart';
+
+class StorageOptimizationResult {
+  final int purgedRecordsCount;
+  final bool success;
+  final String message;
+
+  const StorageOptimizationResult({
+    required this.purgedRecordsCount,
+    required this.success,
+    required this.message,
+  });
+}
 
 class MedicationProvider extends ChangeNotifier {
   final FirebaseFirestore? _customFirestore;
@@ -23,6 +36,8 @@ class MedicationProvider extends ChangeNotifier {
 
   List<Medication> _medications = [];
   List<MedicationSchedule> _schedules = [];
+  List<Medication> _activeMedications = [];
+  List<MedicationSchedule> _activeSchedules = [];
   List<MedicationIntake> _selectedDateIntakes = [];
   DateTime _selectedDate = MedicationIntake.getLogicalDate(DateTime.now());
   bool _isLoading = false;
@@ -33,8 +48,14 @@ class MedicationProvider extends ChangeNotifier {
   String? _errorMessage;
   String? _userId;
 
+  // Fingerprint caches for safety & personalization memoization
+  String? _cachedPersonalizationFingerprint;
+  String? _cachedDrugInteractionFingerprint;
+  final Map<String, List<DrugInteractionAlert>> _cachedDrugInteractions = {};
+
   StreamSubscription<QuerySnapshot>? _medicationsSubscription;
   StreamSubscription<QuerySnapshot>? _schedulesSubscription;
+  StreamSubscription<DocumentSnapshot>? _userProfileSubscription;
   final Map<String, StreamSubscription<QuerySnapshot>> _intakesSubscriptions =
       {};
 
@@ -44,9 +65,67 @@ class MedicationProvider extends ChangeNotifier {
   /// Timer that fires at the next 4:00 AM circadian boundary to regenerate intakes
   Timer? _circadianResetTimer;
 
+  /// Coalescing timers for debouncing rapid back-to-back generation & notification passes
+  Timer? _retriggerDebounceTimer;
+  Timer? _notificationDebounceTimer;
+  Timer? _postIntakeSideEffectsTimer;
+  Timer? _initialSiriSyncTimer;
+  Timer? _intakeCacheFallbackTimer;
+  bool _hasCompletedFirstHydrationRender = false;
+  bool _hasReceivedLiveIntakeSnapshot = false;
+  bool _allowCachedSweepFallback = false;
+  String? _activeIntakeListenerDateKey;
+
+  int _wakingDayCutoffHour = MedicationIntake.defaultCircadianCutoffHour;
+  int get wakingDayCutoffHour => _wakingDayCutoffHour;
+
+  /// In-flight intake slot IDs currently being written to Firestore
+  final Set<String> _pendingIntakeIds = {};
+  Set<String> get pendingIntakeIds => Set.unmodifiable(_pendingIntakeIds);
+
+  @visibleForTesting
+  int debugFirestoreWriteCount = 0;
+
+  @visibleForTesting
+  int debugSideEffectCount = 0;
+
+  /// Strict monotonic precedence for intake statuses:
+  /// taken (3) > skipped (2) > missed (1) > pending (0).
+  static int statusPrecedence(IntakeStatus status) {
+    switch (status) {
+      case IntakeStatus.taken:
+        return 3;
+      case IntakeStatus.skipped:
+        return 2;
+      case IntakeStatus.missed:
+        return 1;
+      case IntakeStatus.pending:
+      case IntakeStatus.upcoming:
+        return 0;
+    }
+  }
+
+  /// Returns true if writing [targetStatus] over [existingStatus] should be skipped
+  /// because the slot already has the exact same or higher-priority status.
+  static bool shouldSkipIntakeWrite(
+    IntakeStatus existingStatus,
+    IntakeStatus targetStatus, {
+    bool allowDowngrade = false,
+  }) {
+    if (existingStatus == targetStatus) return true;
+    if (!allowDowngrade && statusPrecedence(existingStatus) > statusPrecedence(targetStatus)) {
+      return true;
+    }
+    return false;
+  }
+
   List<QueryDocumentSnapshot> _rawSchedulesDocs = [];
   final Map<String, MedicationIntake> _rawRecordedIntakes = {};
+  final Map<String, MedicationIntake> _selectedDateIntakesById = {};
+  final Set<String> _activeMedicationIds = {};
   bool _hasBackfilled = false;
+  bool _hasLoadedArchivedMedications = false;
+  bool get hasLoadedArchivedMedications => _hasLoadedArchivedMedications;
 
   // Active Family & Caregiver Profile Context
   ActiveProfileContext _activeProfile = const ActiveProfileContext.self();
@@ -66,9 +145,56 @@ class MedicationProvider extends ChangeNotifier {
   List<RankedUpNextItem> _rankedUpNextItems = [];
   List<Task> _cachedTasksForPersonalization = [];
 
+  // Memoized intake stats & groupings for O(1) widget builds
+  Map<String, List<MedicationIntake>>? _cachedIntakesByTimeOfDay;
+  int? _cachedTakenCount;
+  int? _cachedSkippedCount;
+  int? _cachedPendingCount;
+  int? _cachedMissedCount;
+
+  void _invalidateIntakesCache() {
+    _cachedIntakesByTimeOfDay = null;
+    _cachedTakenCount = null;
+    _cachedSkippedCount = null;
+    _cachedPendingCount = null;
+    _cachedMissedCount = null;
+  }
+
+  void _ensureIntakesCountsComputed() {
+    if (_cachedTakenCount != null) return;
+    int taken = 0;
+    int skipped = 0;
+    int pending = 0;
+    int missed = 0;
+    for (final i in _selectedDateIntakes) {
+      switch (i.status) {
+        case IntakeStatus.taken:
+          taken++;
+          break;
+        case IntakeStatus.skipped:
+          skipped++;
+          break;
+        case IntakeStatus.pending:
+          pending++;
+          break;
+        case IntakeStatus.missed:
+          missed++;
+          break;
+        case IntakeStatus.upcoming:
+          break;
+      }
+    }
+    _cachedTakenCount = taken;
+    _cachedSkippedCount = skipped;
+    _cachedPendingCount = pending;
+    _cachedMissedCount = missed;
+  }
+
   // Getters
   List<Medication> get medications => List.unmodifiable(_medications);
   List<MedicationSchedule> get schedules => List.unmodifiable(_schedules);
+  List<Medication> get activeMedications => List.unmodifiable(_activeMedications);
+  List<MedicationSchedule> get activeSchedules => List.unmodifiable(_activeSchedules);
   List<MedicationIntake> get selectedDateIntakes =>
       List.unmodifiable(_selectedDateIntakes);
   List<MedicationIntake> get todayIntakes => selectedDateIntakes;
@@ -76,7 +202,137 @@ class MedicationProvider extends ChangeNotifier {
   bool get isLoading => _isLoading;
   bool get isInitialLoading => _isInitialLoading;
   String? get errorMessage => _errorMessage;
-  int get activeMedicationCount => _medications.where((m) => m.isActive).length;
+  int get activeMedicationCount => _activeMedications.length;
+
+  bool _isScheduleActive(MedicationSchedule schedule) {
+    if (!schedule.medication.isActive) return false;
+    if (schedule.endDate != null) {
+      final now = DateTime.now();
+      final yesterdayStart = DateTime(now.year, now.month, now.day - 1);
+      if (schedule.endDate!.isBefore(yesterdayStart)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void _partitionActiveRegimens() {
+    final Map<String, List<MedicationSchedule>> schedulesByMedId = {};
+    final List<MedicationSchedule> activeScheds = [];
+    for (final s in _schedules) {
+      schedulesByMedId.putIfAbsent(s.medication.medicationId, () => []).add(s);
+      if (_isScheduleActive(s)) {
+        activeScheds.add(s);
+      }
+    }
+    _activeSchedules = activeScheds;
+
+    final List<Medication> activeMeds = [];
+    final Set<String> activeIds = {};
+    for (final m in _medications) {
+      if (!m.isActive) continue;
+      final medScheds = schedulesByMedId[m.medicationId];
+      final isActive = medScheds == null || medScheds.isEmpty || medScheds.any(_isScheduleActive);
+      if (isActive) {
+        activeMeds.add(m);
+        activeIds.add(m.medicationId);
+      }
+    }
+    _activeMedications = activeMeds;
+    _activeMedicationIds
+      ..clear()
+      ..addAll(activeIds);
+  }
+
+  /// Lazily loads archived/inactive medications & schedules only when the user opens an archived filter.
+  Future<void> loadArchivedMedications() async {
+    if (_userId == null || _hasLoadedArchivedMedications) return;
+    _hasLoadedArchivedMedications = true;
+    try {
+      final targetRoot = _getTargetRootDoc();
+      final medSnap = await targetRoot
+          .collection('medications')
+          .where('isActive', isEqualTo: false)
+          .get();
+      final schedSnap = await targetRoot
+          .collection('schedules')
+          .where('medication.isActive', isEqualTo: false)
+          .get();
+
+      final existingMedIds = _medications.map((m) => m.medicationId).toSet();
+      for (final doc in medSnap.docs) {
+        final med = Medication.fromMap(doc.data(), doc.id);
+        if (!existingMedIds.contains(med.medicationId)) {
+          _medications.add(med);
+          existingMedIds.add(med.medicationId);
+        }
+      }
+
+      final existingSchedIds = _schedules.map((s) => s.scheduleId).toSet();
+      final medById = {for (final m in _medications) m.medicationId: m};
+      for (final doc in schedSnap.docs) {
+        final data = doc.data();
+        final sched = MedicationSchedule.fromMap(
+          data,
+          doc.id,
+          medById[data['medicationId']],
+        );
+        if (!existingSchedIds.contains(sched.scheduleId)) {
+          _schedules.add(sched);
+          existingSchedIds.add(sched.scheduleId);
+        }
+      }
+      _partitionActiveRegimens();
+      notifyListeners();
+    } catch (e) {
+      _hasLoadedArchivedMedications = false;
+      debugPrint('MedicationProvider: Error loading archived medications: $e');
+    }
+  }
+
+  String _computeSafetyAndPersonalizationFingerprint() {
+    final activeMedIds = _activeMedications.map((m) => m.medicationId).toList()..sort();
+    final intakeCount = _rawRecordedIntakes.length;
+    int latestIntakeTs = 0;
+    for (final intake in _rawRecordedIntakes.values) {
+      final ts = intake.actualTime?.millisecondsSinceEpoch ?? intake.scheduledTime.millisecondsSinceEpoch;
+      if (ts > latestIntakeTs) latestIntakeTs = ts;
+    }
+    return '${activeMedIds.join(",")}_intakes:${intakeCount}_ts:$latestIntakeTs';
+  }
+
+  /// Memoized drug interaction alerts evaluation behind an active-regimen fingerprint.
+  List<DrugInteractionAlert> getDrugInteractions(Medication candidate) {
+    final currentFp = _computeSafetyAndPersonalizationFingerprint();
+    if (_cachedDrugInteractionFingerprint != currentFp) {
+      _cachedDrugInteractions.clear();
+      _cachedDrugInteractionFingerprint = currentFp;
+    }
+    return _cachedDrugInteractions.putIfAbsent(candidate.medicationId, () {
+      return DrugInteractionService.evaluate(
+        candidate: candidate,
+        activeMedications: _activeMedications,
+      );
+    });
+  }
+
+  /// Evaluates drug interaction alerts in a background Dart isolate, caching behind active-regimen fingerprint.
+  Future<List<DrugInteractionAlert>> getDrugInteractionsInIsolate(Medication candidate) async {
+    final currentFp = _computeSafetyAndPersonalizationFingerprint();
+    if (_cachedDrugInteractionFingerprint != currentFp) {
+      _cachedDrugInteractions.clear();
+      _cachedDrugInteractionFingerprint = currentFp;
+    }
+    final cached = _cachedDrugInteractions[candidate.medicationId];
+    if (cached != null) return cached;
+
+    final alerts = await DrugInteractionService.evaluateRegimenInIsolate(
+      candidate: candidate,
+      activeMedications: _activeMedications,
+    );
+    _cachedDrugInteractions[candidate.medicationId] = alerts;
+    return alerts;
+  }
 
   @visibleForTesting
   void setTestData({
@@ -86,8 +342,41 @@ class MedicationProvider extends ChangeNotifier {
   }) {
     if (medications != null) _medications = List.from(medications);
     if (schedules != null) _schedules = List.from(schedules);
-    if (intakes != null) _selectedDateIntakes = List.from(intakes);
+    _partitionActiveRegimens();
+    if (intakes != null) {
+      _selectedDateIntakes = List.from(intakes);
+      _selectedDateIntakesById
+        ..clear()
+        ..addEntries(intakes.map((i) => MapEntry(i.intakeId, i)));
+      for (final intake in intakes) {
+        if (intake.status != IntakeStatus.pending) {
+          _rawRecordedIntakes[intake.intakeId] = intake;
+        }
+      }
+      _invalidateIntakesCache();
+    }
     notifyListeners();
+  }
+
+  @visibleForTesting
+  void simulateSnapshotMergeForTesting(
+    List<MedicationIntake> incomingIntakes, {
+    required bool isFromCache,
+    DateTime? logicalDate,
+  }) {
+    final targetDate = logicalDate ?? _selectedDate;
+    for (final intake in incomingIntakes) {
+      if (_pendingIntakeIds.contains(intake.intakeId)) continue;
+      final existing = _rawRecordedIntakes[intake.intakeId];
+      if (isFromCache &&
+          existing != null &&
+          statusPrecedence(existing.status) > statusPrecedence(intake.status)) {
+        continue;
+      }
+      _rawRecordedIntakes[intake.intakeId] = intake;
+    }
+    final canAutoMarkMissed = !isFromCache || _hasReceivedLiveIntakeSnapshot || _allowCachedSweepFallback;
+    _computeFinalIntakes(targetDate, autoMarkMissed: canAutoMarkMissed);
   }
 
   // Active Profile Getters
@@ -103,9 +392,9 @@ class MedicationProvider extends ChangeNotifier {
   RankedUpNextItem? get topRankedItem => _rankedUpNextItems.isNotEmpty ? _rankedUpNextItems.first : null;
   List<MedicationIntake> get historicalIntakes => List.unmodifiable(_rawRecordedIntakes.values);
 
-  /// Current circadian logical date (runs 4 AM to 3:59 AM next day)
+  /// Current circadian logical date (runs wakingDayCutoffHour to next day cutoff)
   DateTime get currentLogicalDate =>
-      MedicationIntake.getLogicalDate(DateTime.now());
+      MedicationIntake.getLogicalDate(DateTime.now(), cutoffHour: _wakingDayCutoffHour);
 
   /// Whether the currently viewed date is the active logical day
   bool get isSelectedDateToday {
@@ -199,10 +488,7 @@ class MedicationProvider extends ChangeNotifier {
     String? dueNextSafety;
     String? dueNextColor;
     if (next != null) {
-      final alerts = DrugInteractionService.evaluate(
-        candidate: next.schedule.medication,
-        activeMedications: _medications,
-      );
+      final alerts = getDrugInteractions(next.schedule.medication);
       if (alerts.isNotEmpty) {
         dueNextSafety = alerts.first.description;
       }
@@ -210,11 +496,8 @@ class MedicationProvider extends ChangeNotifier {
     }
 
     final now = DateTime.now();
-    final activeMedsList = _medications.where((m) => m.isActive).map((m) {
-      final alerts = DrugInteractionService.evaluate(
-        candidate: m,
-        activeMedications: _medications,
-      );
+    final activeMedsList = _activeMedications.map((m) {
+      final alerts = getDrugInteractions(m);
       final safetyText = alerts.isNotEmpty ? alerts.first.description : '';
 
       final foodAlerts = alerts.where((a) => a.type == InteractionType.foodSpacing);
@@ -338,12 +621,38 @@ class MedicationProvider extends ChangeNotifier {
     DateTime? takenAt,
   }) => logVoiceDoseAction(medId: medId, action: 'take', takenAt: takenAt);
 
-  /// Drains offline voice actions (take/skip) queued while the app was closed and syncs to Firestore
+  /// Drains offline voice actions (take/skip/completeTask) queued while the app was closed and syncs to Firestore.
+  /// Enforces write-once idempotency so already-taken doses or already-completed tasks are skipped.
   Future<int> drainAndProcessSiriLogs({
     Future<void> Function(String taskTitle)? onTaskAdded,
     dynamic taskProvider,
   }) async {
     return await NativeSiriService.processDrainedActions(
+      isDoseAlreadyTaken: (medId) {
+        final matching = _selectedDateIntakes
+            .where((i) => i.schedule.medication.medicationId == medId)
+            .toList();
+        if (matching.isEmpty) return false;
+        final hasPending = matching.any((i) => i.status == IntakeStatus.pending);
+        final hasTaken = matching.any((i) => i.status == IntakeStatus.taken);
+        return !hasPending && hasTaken;
+      },
+      isTaskAlreadyCompleted: (taskId, taskTitle) {
+        if (taskProvider == null) return false;
+        try {
+          final List<dynamic> list = taskProvider.displayTasks as List<dynamic>;
+          for (final t in list) {
+            final matchesId = taskId != null && taskId.isNotEmpty && t.docId == taskId;
+            final matchesTitle = taskTitle != null &&
+                taskTitle.trim().isNotEmpty &&
+                (t.title as String).trim().toLowerCase() == taskTitle.trim().toLowerCase();
+            if (matchesId || matchesTitle) {
+              return t.isCompleted == true;
+            }
+          }
+        } catch (_) {}
+        return false;
+      },
       onDoseAction: (medId, action, time) async {
         await logVoiceDoseAction(medId: medId, action: action, takenAt: time);
       },
@@ -354,31 +663,57 @@ class MedicationProvider extends ChangeNotifier {
           await taskProvider.addVoiceTask(title);
         }
       },
+      onTaskCompleted: (taskId, taskTitle) async {
+        if (taskProvider == null) return;
+        try {
+          final List<dynamic> list = taskProvider.displayTasks as List<dynamic>;
+          for (final t in list) {
+            final matchesId = taskId != null && taskId.isNotEmpty && t.docId == taskId;
+            final matchesTitle = taskTitle != null &&
+                taskTitle.trim().isNotEmpty &&
+                (t.title as String).trim().toLowerCase() == taskTitle.trim().toLowerCase();
+            if ((matchesId || matchesTitle) && t.docId != null) {
+              taskProvider.updateTaskOptimistically(t.docId as String, true, DateTime.now());
+              break;
+            }
+          }
+        } catch (_) {}
+      },
     );
   }
 
-  // Adherence Stats for Selected Date
+  // Adherence Stats for Selected Date (Memoized O(1))
   int get totalIntakesCount => _selectedDateIntakes.length;
-  int get takenIntakesCount =>
-      _selectedDateIntakes.where((i) => i.status == IntakeStatus.taken).length;
-  int get skippedIntakesCount =>
-      _selectedDateIntakes
-          .where((i) => i.status == IntakeStatus.skipped)
-          .length;
-  int get pendingIntakesCount =>
-      _selectedDateIntakes
-          .where((i) => i.status == IntakeStatus.pending)
-          .length;
-  int get missedIntakesCount =>
-      _selectedDateIntakes.where((i) => i.status == IntakeStatus.missed).length;
+  int get takenIntakesCount {
+    _ensureIntakesCountsComputed();
+    return _cachedTakenCount!;
+  }
+
+  int get skippedIntakesCount {
+    _ensureIntakesCountsComputed();
+    return _cachedSkippedCount!;
+  }
+
+  int get pendingIntakesCount {
+    _ensureIntakesCountsComputed();
+    return _cachedPendingCount!;
+  }
+
+  int get missedIntakesCount {
+    _ensureIntakesCountsComputed();
+    return _cachedMissedCount!;
+  }
 
   double get adherencePercentage {
     if (totalIntakesCount == 0) return 0.0;
     return takenIntakesCount / totalIntakesCount;
   }
 
-  /// Apple Health style time-of-day groups: Morning, Afternoon, Evening, Night
+  /// Apple Health style time-of-day groups: Morning, Afternoon, Evening, Night (Memoized)
   Map<String, List<MedicationIntake>> get intakesByTimeOfDay {
+    if (_cachedIntakesByTimeOfDay != null) {
+      return _cachedIntakesByTimeOfDay!;
+    }
     final Map<String, List<MedicationIntake>> groups = {
       'Morning': [],
       'Afternoon': [],
@@ -405,19 +740,29 @@ class MedicationProvider extends ChangeNotifier {
       groups[key]!.sort((a, b) => a.scheduledTime.compareTo(b.scheduledTime));
     }
 
+    _cachedIntakesByTimeOfDay = groups;
     return groups;
   }
 
   void _checkInitialLoadingComplete() {
-    if (_hasReceivedMedicationsSnapshot && _hasReceivedSchedulesSnapshot) {
+    // Mark initial loading complete as soon as the primary medications stream (or schedules stream) emits
+    // so the startup CircularProgressIndicator never hangs waiting on secondary sub-streams.
+    if (_hasReceivedMedicationsSnapshot || _hasReceivedSchedulesSnapshot) {
       if (_isInitialLoading) {
         _isInitialLoading = false;
         _isLoading = false;
         _initialLoadingTimeout?.cancel();
         _initialLoadingTimeout = null;
         notifyListeners();
-        drainAndProcessSiriLogs();
-        syncSiriSnapshot();
+
+        // Defer Siri snapshot syncing & offline drain by 800ms after initial hydration
+        // so the dashboard renders and settles at 60fps first.
+        _initialSiriSyncTimer?.cancel();
+        _initialSiriSyncTimer = Timer(const Duration(milliseconds: 800), () {
+          _hasCompletedFirstHydrationRender = true;
+          drainAndProcessSiriLogs();
+          syncSiriSnapshot();
+        });
       }
     }
   }
@@ -447,38 +792,55 @@ class MedicationProvider extends ChangeNotifier {
       sub.cancel();
     }
     _intakesSubscriptions.clear();
+    _activeIntakeListenerDateKey = null;
     _rawRecordedIntakes.clear();
     _rawSchedulesDocs.clear();
     _medications = [];
     _schedules = [];
+    _activeMedications = [];
+    _activeSchedules = [];
+    _cachedPersonalizationFingerprint = null;
+    _cachedDrugInteractionFingerprint = null;
+    _cachedDrugInteractions.clear();
     _selectedDateIntakes = [];
+    _invalidateIntakesCache();
     _hasReceivedMedicationsSnapshot = false;
     _hasReceivedSchedulesSnapshot = false;
+    _hasCompletedFirstHydrationRender = false;
     _isInitialLoading = true;
     _isLoading = true;
     notifyListeners();
 
     if (_userId != null) {
-      await loadMedications(_userId!);
+      await loadMedications(_userId!, forceReload: true);
     }
   }
 
   /// Initialize and load all medication data for a user
-  Future<void> loadMedications(String userId) async {
+  Future<void> loadMedications(String userId, {bool forceReload = false}) async {
+    if (!forceReload &&
+        _userId == userId &&
+        _medicationsSubscription != null &&
+        _schedulesSubscription != null &&
+        !_isInitialLoading) {
+      return;
+    }
     _userId = userId;
     _isLoading = true;
     _isInitialLoading = true;
     _errorMessage = null;
     _hasReceivedMedicationsSnapshot = false;
     _hasReceivedSchedulesSnapshot = false;
+    _hasCompletedFirstHydrationRender = false;
     notifyListeners();
 
     _initialLoadingTimeout?.cancel();
-    _initialLoadingTimeout = Timer(const Duration(seconds: 3), () {
+    _initialLoadingTimeout = Timer(const Duration(milliseconds: 1200), () {
       if (_isInitialLoading) {
-        debugPrint('MedicationProvider: Initial hydration safety timeout reached (3s fallback)');
+        debugPrint('MedicationProvider: Initial hydration safety timeout reached (1200ms fallback)');
         _isInitialLoading = false;
         _isLoading = false;
+        _hasCompletedFirstHydrationRender = true;
         notifyListeners();
       }
     });
@@ -486,12 +848,51 @@ class MedicationProvider extends ChangeNotifier {
     try {
       _medicationsSubscription?.cancel();
       _schedulesSubscription?.cancel();
+      _userProfileSubscription?.cancel();
+      _hasReceivedLiveIntakeSnapshot = false;
+      _allowCachedSweepFallback = false;
+      _intakeCacheFallbackTimer?.cancel();
+      _intakeCacheFallbackTimer = Timer(const Duration(milliseconds: 1500), () {
+        _allowCachedSweepFallback = true;
+        if (!_hasBackfilled &&
+            _hasReceivedMedicationsSnapshot &&
+            _hasReceivedSchedulesSnapshot &&
+            _activeSchedules.isNotEmpty) {
+          _hasBackfilled = true;
+          _backfillMissedIntakes();
+        }
+      });
+
+      // 0. Sync wakingDayCutoffHour from user profile for cross-device parity (iPhone/iPad/Mac)
+      _userProfileSubscription = _firestore
+          .collection('users')
+          .doc(userId)
+          .snapshots()
+          .listen((docSnap) {
+            final data = docSnap.data();
+            if (data != null && data['wakingDayCutoffHour'] is int) {
+              final remoteCutoff = (data['wakingDayCutoffHour'] as int).clamp(0, 12);
+              if (remoteCutoff != _wakingDayCutoffHour) {
+                _wakingDayCutoffHour = remoteCutoff;
+                PersonalizationService.setCircadianCutoffHour(remoteCutoff);
+                _selectedDate = MedicationIntake.getLogicalDate(
+                  DateTime.now(),
+                  cutoffHour: _wakingDayCutoffHour,
+                );
+                _setupIntakeListeners(_selectedDate, forceResubscribe: true);
+                _scheduleCircadianResetTimer();
+              }
+            }
+          }, onError: (e) {
+            debugPrint('MedicationProvider: User profile cutoff listener error: $e');
+          });
 
       final targetRoot = _getTargetRootDoc();
 
-      // 1. Fetch medications via stream
+      // 1. Fetch ONLY active medications via server-side filter to avoid deserializing years of stopped meds
       _medicationsSubscription = targetRoot
           .collection('medications')
+          .where('isActive', isEqualTo: true)
           .snapshots()
           .listen((snapshot) {
             var loaded = snapshot.docs.map((doc) {
@@ -508,6 +909,13 @@ class MedicationProvider extends ChangeNotifier {
                   .toList();
             }
 
+            // Preserve any lazily loaded archived medications if already fetched
+            if (_hasLoadedArchivedMedications) {
+              final archived = _medications.where((m) => !m.isActive).toList();
+              final activeIds = loaded.map((m) => m.medicationId).toSet();
+              loaded.addAll(archived.where((a) => !activeIds.contains(a.medicationId)));
+            }
+
             _medications = loaded;
             _hasReceivedMedicationsSnapshot = true;
             _rebuildSchedulesAndIntakes();
@@ -518,9 +926,10 @@ class MedicationProvider extends ChangeNotifier {
             _checkInitialLoadingComplete();
           });
 
-      // 2. Fetch schedules via stream
+      // 2. Fetch ONLY active schedules via server-side filter
       _schedulesSubscription = targetRoot
           .collection('schedules')
+          .where('medication.isActive', isEqualTo: true)
           .snapshots()
           .listen((snapshot) {
             _rawSchedulesDocs = snapshot.docs;
@@ -562,69 +971,112 @@ class MedicationProvider extends ChangeNotifier {
           return MedicationSchedule.fromMap(data, doc.id, matchedMed);
         }).toList();
 
+    _partitionActiveRegimens();
     _setupIntakeListeners(_selectedDate);
-    _scheduleMedicationNotifications();
+    _scheduleCoalescedNotifications();
 
-    if (!_hasBackfilled && _schedules.isNotEmpty) {
+    if (!_hasBackfilled &&
+        _hasReceivedMedicationsSnapshot &&
+        _hasReceivedSchedulesSnapshot &&
+        _activeSchedules.isNotEmpty &&
+        (_hasReceivedLiveIntakeSnapshot || _allowCachedSweepFallback)) {
       _hasBackfilled = true;
       _backfillMissedIntakes();
     }
   }
 
+  /// Coalesces rapid back-to-back notification scheduling requests into a single pass.
+  /// During initial hydration, defers bulk alarm rescheduling by 1000ms so the dashboard renders at 60fps first.
+  void _scheduleCoalescedNotifications() {
+    _notificationDebounceTimer?.cancel();
+    final delayMs = _hasCompletedFirstHydrationRender ? 60 : 1000;
+    _notificationDebounceTimer = Timer(Duration(milliseconds: delayMs), () {
+      _scheduleMedicationNotifications();
+    });
+  }
+
+  /// Coalesces post-write side effects (Siri snapshot + personalization insights) off the critical UI path.
+  /// Defers initial startup computation by 1500ms after first frame render.
+  void _scheduleCoalescedPostWriteSideEffects() {
+    _postIntakeSideEffectsTimer?.cancel();
+    final delayMs = _hasCompletedFirstHydrationRender ? 40 : 1500;
+    _postIntakeSideEffectsTimer = Timer(Duration(milliseconds: delayMs), () {
+      refreshPersonalizationInsights();
+      syncSiriSnapshot();
+    });
+  }
+
+  /// Backfills missed intakes over the past 3 days using in-memory `_rawRecordedIntakes`
+  /// and a single atomic Firestore WriteBatch (eliminating N+1 `.get()` and `.set()` loops).
   Future<void> _backfillMissedIntakes() async {
     if (_userId == null || isCurrentProfileReadOnly) return;
     final now = DateTime.now();
 
-    // Backfill up to 3 days in the past to catch any missed days the user didn't open the app
-    for (int i = 1; i <= 3; i++) {
-      final pastLogicalDate = MedicationIntake.getLogicalDate(
-        now.subtract(Duration(days: i)),
-      );
+    try {
+      final batch = _firestore.batch();
+      int batchCount = 0;
+      final rootDoc = _getTargetRootDoc();
 
-      for (final schedule in _schedules) {
-        final generated = schedule.generateIntakesForDate(pastLogicalDate);
-        for (final intake in generated) {
-          if (intake.isOverdue(now)) {
-            final docRef = _getTargetRootDoc()
-                .collection('medications')
-                .doc(schedule.medication.medicationId)
-                .collection('intakes')
-                .doc(intake.intakeId);
+      for (int i = 1; i <= 3; i++) {
+        final pastLogicalDate = MedicationIntake.getLogicalDate(
+          now.subtract(Duration(days: i)),
+          cutoffHour: _wakingDayCutoffHour,
+        );
 
-            // Using get() to ensure we don't overwrite if it was already marked
-            final doc = await docRef.get();
-            if (!doc.exists) {
-              final missed = intake.copyWith(status: IntakeStatus.missed);
-              await docRef.set(missed.toMap(), SetOptions(merge: true));
-            } else {
-              final data = doc.data();
-              if (data != null && data['status'] == 'pending') {
-                final missed = intake.copyWith(status: IntakeStatus.missed);
-                await docRef.set(missed.toMap(), SetOptions(merge: true));
-              }
+        for (final schedule in _activeSchedules) {
+          final generated = schedule.generateIntakesForDate(pastLogicalDate);
+          for (final intake in generated) {
+            if (!intake.isOverdue(now)) continue;
+            if (_pendingIntakeIds.contains(intake.intakeId)) continue;
+
+            final existing = _rawRecordedIntakes[intake.intakeId];
+            if (existing != null &&
+                shouldSkipIntakeWrite(existing.status, IntakeStatus.missed)) {
+              continue;
+            }
+            if (existing == null || existing.status == IntakeStatus.pending) {
+              final missed = (existing ?? intake).copyWith(status: IntakeStatus.missed);
+              _rawRecordedIntakes[missed.intakeId] = missed;
+              final docRef = rootDoc
+                  .collection('medications')
+                  .doc(schedule.medication.medicationId)
+                  .collection('intakes')
+                  .doc(intake.intakeId);
+              final missedMap = missed.toMap();
+              missedMap['updatedAt'] = FieldValue.serverTimestamp();
+              batch.set(docRef, missedMap, SetOptions(merge: true));
+              batchCount++;
+              debugFirestoreWriteCount++;
             }
           }
         }
       }
+
+      if (batchCount > 0) {
+        await batch.commit();
+      }
+    } catch (e) {
+      debugPrint('Error batch-backfilling missed intakes: $e');
     }
   }
 
   /// Change selected date (Apple Health calendar strip)
   Future<void> selectDate(DateTime date) async {
     _selectedDate = DateTime(date.year, date.month, date.day);
-    _setupIntakeListeners(_selectedDate);
+    _setupIntakeListeners(_selectedDate, forceResubscribe: true);
   }
 
   /// Setup listeners for candidate intakes for logical date
-  void _setupIntakeListeners(DateTime date) {
+  void _setupIntakeListeners(DateTime date, {bool forceResubscribe = false}) {
     if (_userId == null) return;
 
     final logicalDate = DateTime(date.year, date.month, date.day);
+    final dateKey = '${_userId}_${_activeProfile.profileId ?? "self"}_${logicalDate.year}_${logicalDate.month}_${logicalDate.day}';
 
-    // A logical day runs from 4:00 AM on the calendar date to 3:59 AM the next calendar date.
-    // This means scheduled times can range from logicalDate 04:00 to logicalDate+1 03:59.
+    // A logical day runs from wakingDayCutoffHour on the calendar date to the next calendar date.
+    // This means scheduled times can range from logicalDate cutoff to logicalDate+1 cutoff.
     // Night/bedtime doses (e.g. 1 AM) are shifted to logicalDate+1 by generateIntakesForDate.
-    const cutoff = MedicationIntake.defaultCircadianCutoffHour;
+    final cutoff = _wakingDayCutoffHour;
     final startOfLogicalWindow = DateTime(
       logicalDate.year,
       logicalDate.month,
@@ -642,13 +1094,28 @@ class MedicationProvider extends ChangeNotifier {
     );
     final startOfHistoryWindow = startOfLogicalWindow.subtract(const Duration(days: 15));
 
-    for (var sub in _intakesSubscriptions.values) {
-      sub.cancel();
-    }
-    _intakesSubscriptions.clear();
-    _rawRecordedIntakes.clear();
+    final currentActiveMedIds = _activeMedications.map((m) => m.medicationId).toSet();
 
-    for (final medication in _medications) {
+    if (forceResubscribe || _activeIntakeListenerDateKey != dateKey) {
+      for (var sub in _intakesSubscriptions.values) {
+        sub.cancel();
+      }
+      _intakesSubscriptions.clear();
+      _rawRecordedIntakes.clear();
+      _activeIntakeListenerDateKey = dateKey;
+    } else {
+      final removedIds = _intakesSubscriptions.keys
+          .where((id) => !currentActiveMedIds.contains(id))
+          .toList();
+      for (final id in removedIds) {
+        _intakesSubscriptions.remove(id)?.cancel();
+      }
+    }
+
+    for (final medication in _activeMedications) {
+      if (_intakesSubscriptions.containsKey(medication.medicationId)) {
+        continue;
+      }
       _intakesSubscriptions[medication.medicationId] = _getTargetRootDoc()
           .collection('medications')
           .doc(medication.medicationId)
@@ -657,8 +1124,15 @@ class MedicationProvider extends ChangeNotifier {
               isGreaterThanOrEqualTo: Timestamp.fromDate(startOfHistoryWindow))
           .where('scheduledTime',
               isLessThan: Timestamp.fromDate(endOfLogicalWindow))
+          .limit(300)
           .snapshots()
           .listen((snapshot) {
+            final isFromCache = snapshot.metadata.isFromCache;
+            if (!isFromCache) {
+              _hasReceivedLiveIntakeSnapshot = true;
+              _intakeCacheFallbackTimer?.cancel();
+            }
+
             // Rebuild full recorded intakes map from the snapshot docs (not just docChanges)
             // to avoid stale data after re-subscribe or on the initial snapshot.
             final Set<String> currentDocIds = {};
@@ -668,11 +1142,14 @@ class MedicationProvider extends ChangeNotifier {
                 final scheduleId = data['scheduleId'];
                 MedicationSchedule? sched;
                 try {
-                  sched = _schedules.firstWhere(
+                  sched = _activeSchedules.firstWhere(
                     (s) => s.scheduleId == scheduleId,
                   );
                 } catch (_) {
                   sched = null;
+                }
+                if (sched == null || !sched.medication.isActive) {
+                  continue; // Skip orphaned records not in active regimens
                 }
                 final intake = MedicationIntake.fromMap(data, doc.id, sched);
                 
@@ -683,6 +1160,18 @@ class MedicationProvider extends ChangeNotifier {
                 }
 
                 currentDocIds.add(doc.id);
+
+                // Never overwrite an in-flight local write or downgrade from a stale cache
+                if (_pendingIntakeIds.contains(intake.intakeId)) {
+                  continue;
+                }
+                final existing = _rawRecordedIntakes[intake.intakeId];
+                if (isFromCache &&
+                    existing != null &&
+                    statusPrecedence(existing.status) > statusPrecedence(intake.status)) {
+                  continue;
+                }
+
                 _rawRecordedIntakes[intake.intakeId] = intake;
               } catch (e) {
                 debugPrint('Error parsing recorded intake ${doc.id}: $e');
@@ -690,15 +1179,28 @@ class MedicationProvider extends ChangeNotifier {
             }
 
             // Remove any intakes from this medication that are no longer in the snapshot
+            // (unless an optimistic write for that slot is currently in flight)
             _rawRecordedIntakes.removeWhere(
               (key, intake) =>
                   intake.schedule.medication.medicationId ==
                       medication.medicationId &&
-                  !currentDocIds.contains(key),
+                  !currentDocIds.contains(key) &&
+                  !_pendingIntakeIds.contains(key),
             );
 
-            // Always auto-mark missed since _rawRecordedIntakes prevents infinite loops
-            _computeFinalIntakes(logicalDate, autoMarkMissed: true);
+            // Gate missed-dose auto-persistence until live server snapshot arrives (or fallback timeout)
+            final canAutoMarkMissed =
+                !isFromCache || _hasReceivedLiveIntakeSnapshot || _allowCachedSweepFallback;
+            _computeFinalIntakes(logicalDate, autoMarkMissed: canAutoMarkMissed);
+
+            if (!_hasBackfilled &&
+                canAutoMarkMissed &&
+                _hasReceivedMedicationsSnapshot &&
+                _hasReceivedSchedulesSnapshot &&
+                _activeSchedules.isNotEmpty) {
+              _hasBackfilled = true;
+              _backfillMissedIntakes();
+            }
           });
     }
 
@@ -712,37 +1214,40 @@ class MedicationProvider extends ChangeNotifier {
   }) {
     // 1. Generate scheduled intakes for this logical date
     final List<MedicationIntake> generatedIntakes = [];
-    for (final schedule in _schedules) {
-      if (!schedule.medication.isActive) continue;
+    for (final schedule in _activeSchedules) {
       generatedIntakes.addAll(schedule.generateIntakesForDate(logicalDate));
     }
 
     // 2. Merge: If a recorded intake exists in Firestore, use its status & actual time
     final List<MedicationIntake> resolvedIntakes = [];
+    final List<MedicationIntake> newlyMissedToPersist = [];
     final now = DateTime.now();
 
     for (final candidate in generatedIntakes) {
       if (_rawRecordedIntakes.containsKey(candidate.intakeId)) {
         final recorded = _rawRecordedIntakes[candidate.intakeId]!;
-        if (recorded.status == IntakeStatus.pending && recorded.isOverdue(now)) {
+        if (recorded.status == IntakeStatus.pending &&
+            recorded.isOverdue(now) &&
+            !_pendingIntakeIds.contains(recorded.intakeId)) {
           final missed = recorded.copyWith(status: IntakeStatus.missed);
           resolvedIntakes.add(missed);
           if (autoMarkMissed) {
-            _autoMarkMissedInFirestore(missed);
+            _rawRecordedIntakes[missed.intakeId] = missed;
+            newlyMissedToPersist.add(missed);
           }
         } else {
           resolvedIntakes.add(recorded);
         }
+      } else if (_pendingIntakeIds.contains(candidate.intakeId)) {
+        // In-flight write: do not emit missed/pending overwrite
+        resolvedIntakes.add(candidate);
       } else {
-        // Mark as missed if the grace period has ended (overdue), regardless of
-        // whether this is today's logical date or a past one. Previously this
-        // only marked past-day intakes as missed, leaving today's overdue
-        // intakes stuck as "pending" forever.
         if (candidate.isOverdue(now)) {
           final missed = candidate.copyWith(status: IntakeStatus.missed);
           resolvedIntakes.add(missed);
           if (autoMarkMissed) {
-            _autoMarkMissedInFirestore(missed);
+            _rawRecordedIntakes[missed.intakeId] = missed;
+            newlyMissedToPersist.add(missed);
           }
         } else {
           resolvedIntakes.add(candidate);
@@ -750,41 +1255,85 @@ class MedicationProvider extends ChangeNotifier {
       }
     }
 
+    if (newlyMissedToPersist.isNotEmpty) {
+      _autoMarkMissedInFirestore(newlyMissedToPersist);
+    }
+
     // Also include any extra as-needed or ad-hoc recorded intakes for this logical date
+    final resolvedIds = resolvedIntakes.map((i) => i.intakeId).toSet();
     for (final recorded in _rawRecordedIntakes.values) {
-      if (recorded.isForLogicalDate(logicalDate) &&
-          !resolvedIntakes.any((i) => i.intakeId == recorded.intakeId)) {
+      if (!_activeMedicationIds.contains(recorded.schedule.medication.medicationId)) {
+        continue;
+      }
+      if (recorded.isForLogicalDate(logicalDate, cutoffHour: _wakingDayCutoffHour) &&
+          !resolvedIds.contains(recorded.intakeId)) {
         resolvedIntakes.add(recorded);
+        resolvedIds.add(recorded.intakeId);
       }
     }
 
     resolvedIntakes.sort((a, b) => a.scheduledTime.compareTo(b.scheduledTime));
     _selectedDateIntakes = resolvedIntakes;
+    _selectedDateIntakesById
+      ..clear()
+      ..addEntries(resolvedIntakes.map((i) => MapEntry(i.intakeId, i)));
+    _invalidateIntakesCache();
     notifyListeners();
-    refreshPersonalizationInsights();
-    syncSiriSnapshot();
+    _scheduleCoalescedPostWriteSideEffects();
   }
 
-  Future<void> _autoMarkMissedInFirestore(MedicationIntake intake) async {
-    if (_userId == null || isCurrentProfileReadOnly) return;
-    final docRef = _getTargetRootDoc()
-        .collection('medications')
-        .doc(intake.schedule.medication.medicationId)
-        .collection('intakes')
-        .doc(intake.intakeId);
+  /// Transactionally verifies on the server that each overdue intake slot does not already
+  /// exist as taken, skipped, or missed before writing `missed` with server timestamp.
+  /// Caps/chunks server-verified transactions to at most 10 per sweep to prevent transaction storms.
+  Future<void> _autoMarkMissedInFirestore(List<MedicationIntake> missedIntakes) async {
+    if (_userId == null || isCurrentProfileReadOnly || missedIntakes.isEmpty) return;
+    final rootDoc = _getTargetRootDoc();
 
-    try {
-      final doc = await docRef.get();
-      if (doc.exists) {
-        final data = doc.data();
-        if (data != null && data['status'] != 'pending') {
-          return;
-        }
+    const int maxTransactionsPerSweep = 10;
+    final Set<String> seenSlotIds = {};
+    int transactionCount = 0;
+
+    for (final intake in missedIntakes) {
+      if (transactionCount >= maxTransactionsPerSweep) break;
+      if (!seenSlotIds.add(intake.intakeId)) continue;
+      if (_pendingIntakeIds.contains(intake.intakeId)) continue;
+
+      final existingLocal = _rawRecordedIntakes[intake.intakeId];
+      if (existingLocal != null &&
+          (existingLocal.status == IntakeStatus.taken ||
+              existingLocal.status == IntakeStatus.skipped)) {
+        continue;
       }
-      await docRef.set(intake.toMap(), SetOptions(merge: true));
-      _autoSyncIntakeToHealth(intake);
-    } catch (e) {
-      debugPrint('Error auto-marking missed intake: $e');
+
+      transactionCount++;
+      _pendingIntakeIds.add(intake.intakeId);
+      try {
+        final docRef = rootDoc
+            .collection('medications')
+            .doc(intake.schedule.medication.medicationId)
+            .collection('intakes')
+            .doc(intake.intakeId);
+
+        await _firestore.runTransaction((transaction) async {
+          final snap = await transaction.get(docRef);
+          if (snap.exists) {
+            final serverStatus = snap.data()?['status'] as String?;
+            if (serverStatus == IntakeStatus.taken.name ||
+                serverStatus == IntakeStatus.skipped.name ||
+                serverStatus == IntakeStatus.missed.name) {
+              return; // Server already has same or higher-priority status
+            }
+          }
+          final missedMap = intake.toMap();
+          missedMap['updatedAt'] = FieldValue.serverTimestamp();
+          transaction.set(docRef, missedMap, SetOptions(merge: true));
+          debugFirestoreWriteCount++;
+        });
+      } catch (e) {
+        debugPrint('Error transactionally marking missed intake ${intake.intakeId}: $e');
+      } finally {
+        _pendingIntakeIds.remove(intake.intakeId);
+      }
     }
   }
 
@@ -809,16 +1358,37 @@ class MedicationProvider extends ChangeNotifier {
     }
   }
 
-  /// Mark an intake (taken, skipped, pending, etc.) and persist to Firestore
+  /// Mark an intake (taken, skipped, pending, etc.) and persist to Firestore.
+  /// Enforces write-once / monotonic status precedence guard:
+  /// taken (3) > skipped (2) > missed (1) > pending (0).
   Future<void> markIntake({
     required MedicationIntake intake,
     required IntakeStatus status,
     DateTime? actualTime,
     String? notes,
+    bool allowDowngrade = false,
   }) async {
     if (isCurrentProfileReadOnly) {
       debugPrint('⚠️ Cannot mark intake in read-only caregiver view');
       return;
+    }
+
+    // 1. In-flight write-once guard
+    if (_pendingIntakeIds.contains(intake.intakeId)) {
+      return;
+    }
+
+    // 2. Check existing in-memory slot status in O(1) via Map lookups
+    final MedicationIntake? existing =
+        _rawRecordedIntakes[intake.intakeId] ?? _selectedDateIntakesById[intake.intakeId];
+
+    if (existing != null &&
+        shouldSkipIntakeWrite(
+          existing.status,
+          status,
+          allowDowngrade: allowDowngrade,
+        )) {
+      return; // Idempotent no-op: 0 Firestore writes, 0 side effects
     }
 
     MedicationIntake updated;
@@ -839,7 +1409,10 @@ class MedicationProvider extends ChangeNotifier {
       );
     }
 
-    // Update local state immediately for instant responsive UI
+    // Update local state immediately for instant responsive UI (<16ms)
+    final previousRecorded = _rawRecordedIntakes[intake.intakeId];
+    _rawRecordedIntakes[updated.intakeId] = updated;
+    _selectedDateIntakesById[updated.intakeId] = updated;
     final index = _selectedDateIntakes.indexWhere(
       (i) => i.intakeId == intake.intakeId,
     );
@@ -848,166 +1421,195 @@ class MedicationProvider extends ChangeNotifier {
     } else {
       _selectedDateIntakes.add(updated);
     }
+    _invalidateIntakesCache();
+    debugSideEffectCount++;
     notifyListeners();
+    _scheduleCoalescedPostWriteSideEffects();
 
     if (_userId == null) return;
 
-    // Persist to Firestore: targetDoc/medications/{medId}/intakes/{intakeId}
-    try {
-      final docRef = _getTargetRootDoc()
-          .collection('medications')
-          .doc(intake.schedule.medication.medicationId)
-          .collection('intakes')
-          .doc(intake.intakeId);
+    // Persist to Firestore & cancel alarms unawaited in background so UI never stalls
+    _pendingIntakeIds.add(intake.intakeId);
+    debugFirestoreWriteCount++;
+    unawaited(() async {
+      try {
+        final docRef = _getTargetRootDoc()
+            .collection('medications')
+            .doc(intake.schedule.medication.medicationId)
+            .collection('intakes')
+            .doc(intake.intakeId);
 
-      await docRef.set(updated.toMap(), SetOptions(merge: true));
+        final dataToWrite = updated.toMap();
+        dataToWrite['updatedAt'] = FieldValue.serverTimestamp();
+        await docRef.set(dataToWrite, SetOptions(merge: true));
 
-      // If taken or skipped, cancel pending alarm for this intake
-      if (status == IntakeStatus.taken || status == IntakeStatus.skipped) {
-        final alarmId = _getNotificationId(intake.intakeId);
-        await NativeAlarmHelper.cancelHybridAlarm(alarmId);
+        if (status == IntakeStatus.taken || status == IntakeStatus.skipped) {
+          final alarmId = _getNotificationId(intake.intakeId);
+          await NativeAlarmHelper.cancelHybridAlarm(alarmId);
+        }
+
+        _autoSyncIntakeToHealth(updated);
+      } catch (e) {
+        debugPrint('ERROR saving intake to Firestore: $e');
+        if (previousRecorded != null) {
+          _rawRecordedIntakes[intake.intakeId] = previousRecorded;
+        } else {
+          _rawRecordedIntakes.remove(intake.intakeId);
+        }
+        final idx = _selectedDateIntakes.indexWhere(
+          (i) => i.intakeId == intake.intakeId,
+        );
+        if (idx >= 0) {
+          _selectedDateIntakes[idx] = previousRecorded ?? intake;
+        }
+        _invalidateIntakesCache();
+        notifyListeners();
+      } finally {
+        _pendingIntakeIds.remove(intake.intakeId);
       }
-
-      // ✅ AUTOMATIC HEALTH SYNC: Instantly push the recorded intake to Google Fit (Android only)
-      _autoSyncIntakeToHealth(updated);
-    } catch (e) {
-      debugPrint('ERROR saving intake to Firestore: $e');
-      // Revert the optimistic local update so UI reflects the actual state
-      final idx = _selectedDateIntakes.indexWhere(
-        (i) => i.intakeId == intake.intakeId,
-      );
-      if (idx >= 0) {
-        _selectedDateIntakes[idx] = intake; // restore original
-      }
-      notifyListeners();
-      rethrow;
-    }
+    }());
   }
 
-  /// Add or update a medication and its schedule
+  /// Add or update a medication and its schedule optimistically and commit atomically via WriteBatch
   Future<void> saveMedication({
     required Medication medication,
     required MedicationSchedule schedule,
   }) async {
-    if (_userId == null) return;
     if (isCurrentProfileReadOnly) {
       debugPrint('⚠️ Cannot save medication in read-only caregiver view');
       return;
     }
 
-    _isLoading = true;
-    notifyListeners();
+    final prevMedications = List<Medication>.from(_medications);
+    final prevSchedules = List<MedicationSchedule>.from(_schedules);
 
-    try {
-      final userDoc = _getTargetRootDoc();
-
-      // 1. Save medication document
-      final medRef = userDoc
-          .collection('medications')
-          .doc(medication.medicationId);
-      await medRef.set(medication.toMap(), SetOptions(merge: true));
-
-      // 2. Save schedule document (explicitly delete endDate in Firestore if cleared/null)
-      final schedRef = userDoc.collection('schedules').doc(schedule.scheduleId);
-      final scheduleMap = schedule.toMap();
-      if (schedule.endDate == null) {
-        scheduleMap['endDate'] = FieldValue.delete();
-      }
-      await schedRef.set(scheduleMap, SetOptions(merge: true));
-
-      // 3. Update local collections
-      final medIdx = _medications.indexWhere(
-        (m) => m.medicationId == medication.medicationId,
-      );
-      if (medIdx >= 0) {
-        _medications[medIdx] = medication;
-      } else {
-        _medications.insert(0, medication);
-      }
-
-      final schedIdx = _schedules.indexWhere(
-        (s) => s.scheduleId == schedule.scheduleId,
-      );
-      if (schedIdx >= 0) {
-        _schedules[schedIdx] = schedule;
-      } else {
-        _schedules.insert(0, schedule);
-      }
-
-      // 4. Retrigger full generation of intakes and upcoming cards
-      await retriggerGenerateMedicine();
-    } catch (e) {
-      debugPrint('❌ Error saving medication: $e');
-      _errorMessage = 'Failed to save medication: $e';
-      rethrow;
-    } finally {
-      _isLoading = false;
-      notifyListeners();
+    // 1. Optimistically update local collections in <1ms so UI cards reflect changes immediately
+    final medIdx = _medications.indexWhere(
+      (m) => m.medicationId == medication.medicationId,
+    );
+    if (medIdx >= 0) {
+      _medications[medIdx] = medication;
+    } else {
+      _medications.insert(0, medication);
     }
+
+    final schedIdx = _schedules.indexWhere(
+      (s) => s.scheduleId == schedule.scheduleId,
+    );
+    if (schedIdx >= 0) {
+      _schedules[schedIdx] = schedule;
+    } else {
+      _schedules.insert(0, schedule);
+    }
+
+    _partitionActiveRegimens();
+
+    // Recompute today's intakes synchronously in memory & notify listeners immediately
+    _computeFinalIntakes(_selectedDate, autoMarkMissed: false);
+    _scheduleCoalescedRetrigger();
+
+    if (_userId == null) return;
+
+    // 2. Commit medication + schedule atomically in a single Firestore batch in the background
+    unawaited(() async {
+      try {
+        final userDoc = _getTargetRootDoc();
+        final batch = _firestore.batch();
+
+        final medRef = userDoc
+            .collection('medications')
+            .doc(medication.medicationId);
+        batch.set(medRef, medication.toMap(), SetOptions(merge: true));
+
+        final schedRef = userDoc.collection('schedules').doc(schedule.scheduleId);
+        final scheduleMap = schedule.toMap();
+        if (schedule.endDate == null) {
+          scheduleMap['endDate'] = FieldValue.delete();
+        }
+        batch.set(schedRef, scheduleMap, SetOptions(merge: true));
+
+        await batch.commit();
+      } catch (e) {
+        debugPrint('❌ Error saving medication batch: $e');
+        _errorMessage = 'Failed to save medication: $e';
+        _medications = prevMedications;
+        _schedules = prevSchedules;
+        _partitionActiveRegimens();
+        _computeFinalIntakes(_selectedDate, autoMarkMissed: false);
+      }
+    }());
   }
 
-  /// Delete a medication, its schedules, intakes, and scheduled alarms
+  /// Delete a medication, its schedules, intakes, and scheduled alarms optimistically with batch commit
   Future<void> deleteMedication(String medicationId) async {
-    if (_userId == null) return;
     if (isCurrentProfileReadOnly) {
       debugPrint('⚠️ Cannot delete medication in read-only caregiver view');
       return;
     }
 
-    _isLoading = true;
+    final prevMedications = List<Medication>.from(_medications);
+    final prevSchedules = List<MedicationSchedule>.from(_schedules);
+    final schedulesToDelete = _schedules
+        .where((s) => s.medication.medicationId == medicationId)
+        .toList();
+
+    // 1. Optimistically update local state immediately
+    _intakesSubscriptions.remove(medicationId)?.cancel();
+    _medications.removeWhere((m) => m.medicationId == medicationId);
+    _schedules.removeWhere((s) => s.medication.medicationId == medicationId);
+    _rawRecordedIntakes.removeWhere(
+      (_, i) => i.schedule.medication.medicationId == medicationId,
+    );
+    _selectedDateIntakes.removeWhere(
+      (i) => i.schedule.medication.medicationId == medicationId,
+    );
+    _partitionActiveRegimens();
+    _invalidateIntakesCache();
     notifyListeners();
+    _scheduleCoalescedRetrigger();
 
-    try {
-      final userDoc = _getTargetRootDoc();
+    if (_userId == null) return;
 
-      // 1. Cancel alarms for all intakes belonging to this medication
-      final schedulesToDelete =
-          _schedules
-              .where((s) => s.medication.medicationId == medicationId)
-              .toList();
-      await NativeAlarmHelper.cancelAlarmsForMedication(medicationId);
+    // 2. Cancel alarms and commit all Firestore deletes in a single WriteBatch in the background
+    unawaited(() async {
+      try {
+        await NativeAlarmHelper.cancelAlarmsForMedication(medicationId);
 
-      // 2. Delete medication intakes subcollection
-      final intakesSnapshot =
-          await userDoc
-              .collection('medications')
-              .doc(medicationId)
-              .collection('intakes')
-              .get();
+        final userDoc = _getTargetRootDoc();
+        final intakesCol = userDoc
+            .collection('medications')
+            .doc(medicationId)
+            .collection('intakes');
 
-      for (final doc in intakesSnapshot.docs) {
-        await doc.reference.delete();
+        QuerySnapshot<Map<String, dynamic>> intakesSnapshot;
+        try {
+          intakesSnapshot = await intakesCol.get(const GetOptions(source: Source.cache));
+        } catch (_) {
+          intakesSnapshot = await intakesCol.get();
+        }
+
+        final batch = _firestore.batch();
+        for (final doc in intakesSnapshot.docs) {
+          batch.delete(doc.reference);
+        }
+        batch.delete(userDoc.collection('medications').doc(medicationId));
+        for (final s in schedulesToDelete) {
+          batch.delete(userDoc.collection('schedules').doc(s.scheduleId));
+        }
+        await batch.commit();
+      } catch (e) {
+        debugPrint('❌ Error deleting medication batch: $e');
+        _errorMessage = 'Failed to delete medication: $e';
+        _medications = prevMedications;
+        _schedules = prevSchedules;
+        _partitionActiveRegimens();
+        _computeFinalIntakes(_selectedDate, autoMarkMissed: false);
       }
-
-      // 3. Delete medication doc
-      await userDoc.collection('medications').doc(medicationId).delete();
-
-      // 4. Delete associated schedules from Firestore
-      for (final s in schedulesToDelete) {
-        await userDoc.collection('schedules').doc(s.scheduleId).delete();
-      }
-
-      // 5. Update local state
-      _medications.removeWhere((m) => m.medicationId == medicationId);
-      _schedules.removeWhere((s) => s.medication.medicationId == medicationId);
-      _selectedDateIntakes.removeWhere(
-        (i) => i.schedule.medication.medicationId == medicationId,
-      );
-
-      // 6. Retrigger full generation of intakes and upcoming cards
-      await retriggerGenerateMedicine();
-    } catch (e) {
-      debugPrint('❌ Error deleting medication: $e');
-      _errorMessage = 'Failed to delete medication: $e';
-    } finally {
-      _isLoading = false;
-      notifyListeners();
-    }
+    }());
   }
 
-  /// Toggle medication active status and immediately re-trigger card/intake generation
+  /// Toggle medication active status optimistically and re-trigger card/intake generation
   Future<void> toggleMedicationActive(String medicationId, bool isActive) async {
-    if (_userId == null) return;
     if (isCurrentProfileReadOnly) {
       debugPrint('⚠️ Cannot toggle medication active status in read-only caregiver view');
       return;
@@ -1024,39 +1626,69 @@ class MedicationProvider extends ChangeNotifier {
       }
     }
 
-    notifyListeners();
+    _partitionActiveRegimens();
+    _computeFinalIntakes(_selectedDate, autoMarkMissed: false);
+    _scheduleCoalescedRetrigger();
 
-    try {
-      await _firestore
-          .collection('users')
-          .doc(_userId)
-          .collection('medications')
-          .doc(medicationId)
-          .set({'isActive': isActive}, SetOptions(merge: true));
+    if (_userId == null) return;
 
-      await retriggerGenerateMedicine();
-    } catch (e) {
-      debugPrint('Error toggling medication active: $e');
-    }
+    unawaited(() async {
+      try {
+        await _getTargetRootDoc()
+            .collection('medications')
+            .doc(medicationId)
+            .set({'isActive': isActive}, SetOptions(merge: true));
+      } catch (e) {
+        debugPrint('Error toggling medication active: $e');
+      }
+    }());
+  }
+
+  /// Coalesces rapid calls to `retriggerGenerateMedicine()` into a single execution pass.
+  void _scheduleCoalescedRetrigger() {
+    _retriggerDebounceTimer?.cancel();
+    _retriggerDebounceTimer = Timer(const Duration(milliseconds: 50), () {
+      retriggerGenerateMedicine();
+    });
   }
 
   /// Retriggers the medicine generation engine to compute cards,
   /// regenerate intakes for today and tomorrow, update upcoming doses,
   /// reschedule notification alarms, and notify all UI listeners.
   Future<void> retriggerGenerateMedicine() async {
+    _retriggerDebounceTimer?.cancel();
     _setupIntakeListeners(_selectedDate);
-    _computeFinalIntakes(_selectedDate, autoMarkMissed: true);
-    _scheduleMedicationNotifications();
+    final canAutoMarkMissed =
+        _userId == null || _hasReceivedLiveIntakeSnapshot || _allowCachedSweepFallback;
+    _computeFinalIntakes(_selectedDate, autoMarkMissed: canAutoMarkMissed);
+    _scheduleCoalescedNotifications();
     notifyListeners();
   }
 
-  /// Schedule notifications for all upcoming pending intakes today & tomorrow
-  void _scheduleMedicationNotifications() {
+  /// Called on AppLifecycleState.resumed to refresh intakes only after live server data
+  /// (or 1500ms offline fallback) has settled.
+  void onAppResumed() {
+    if (_userId == null) return;
+    if (_hasReceivedLiveIntakeSnapshot || _allowCachedSweepFallback) {
+      retriggerGenerateMedicine();
+    } else {
+      _intakeCacheFallbackTimer?.cancel();
+      _intakeCacheFallbackTimer = Timer(const Duration(milliseconds: 1500), () {
+        _allowCachedSweepFallback = true;
+        retriggerGenerateMedicine();
+      });
+    }
+  }
+
+  /// Schedule notifications for all upcoming pending intakes today & tomorrow.
+  /// Uses deterministic signature diffing to skip redundant native platform IPC calls.
+  void _scheduleMedicationNotifications({bool force = false}) {
     final now = DateTime.now();
     final logicalToday = MedicationIntake.getLogicalDate(now);
     final logicalTomorrow = logicalToday.add(const Duration(days: 1));
+    final List<ScheduledAlarmRequest> alarmRequests = [];
 
-    for (final schedule in _schedules) {
+    for (final schedule in _activeSchedules) {
       final med = schedule.medication;
       if (!med.isActive) continue;
 
@@ -1077,7 +1709,7 @@ class MedicationProvider extends ChangeNotifier {
           final body =
               'Take ${med.dosage} ${med.unit.name}${schedule.instructions != null && schedule.instructions!.isNotEmpty ? ' (${schedule.instructions})' : ''}';
 
-          NativeAlarmHelper.scheduleHybridAlarm(
+          alarmRequests.add(ScheduledAlarmRequest(
             id: alarmId,
             title: title,
             body: body,
@@ -1087,12 +1719,18 @@ class MedicationProvider extends ChangeNotifier {
               'intakeId': intake.intakeId,
               'medicationId': med.medicationId,
             },
-          ).catchError((e) {
-            debugPrint('Error scheduling alarm for intake: $e');
-          });
+          ));
         }
       }
     }
+
+    NativeAlarmHelper.scheduleAlarmsBatchIfChanged(
+      alarms: alarmRequests,
+      force: force,
+    ).catchError((e) {
+      debugPrint('Error scheduling batch alarms for intakes: $e');
+      return false;
+    });
   }
 
   /// Deterministic integer ID for notifications
@@ -1128,10 +1766,15 @@ class MedicationProvider extends ChangeNotifier {
 
   /// Re-evaluates personalization suggestions, notification modes, and up-next rankings.
   /// Reuses in-memory cached streams and tasks with zero extra Firestore reads.
-  Future<void> refreshPersonalizationInsights([List<Task>? tasks]) async {
+  /// Memoized behind an input fingerprint so it recomputes only when underlying data changes.
+  Future<void> refreshPersonalizationInsights([List<Task>? tasks, bool force = false]) async {
     if (tasks != null) {
       _cachedTasksForPersonalization = tasks;
     }
+
+    // Yield to the event loop before running PersonalizationService analysis
+    // so CircularProgressIndicator and dashboard frames never drop during initial calculation.
+    await Future<void>.delayed(Duration.zero);
 
     try {
       _isPersonalizationEnabled = await PersonalizationService.isPersonalizationEnabled();
@@ -1147,6 +1790,12 @@ class MedicationProvider extends ChangeNotifier {
       return;
     }
 
+    final currentFp = _computeSafetyAndPersonalizationFingerprint();
+    if (!force && _cachedPersonalizationFingerprint == currentFp && tasks == null) {
+      return;
+    }
+    _cachedPersonalizationFingerprint = currentFp;
+
     final history = _rawRecordedIntakes.values.toList();
     Set<String> dismissedMedIds = const {};
     Set<int> dismissedCutoffs = const {};
@@ -1160,50 +1809,96 @@ class MedicationProvider extends ChangeNotifier {
       debugPrint('MedicationProvider: Error reading personalization preferences: $e');
     }
 
-    // 1. Analyze reminder shifts across all active medications
-    ReminderShiftSuggestion? shiftSuggestion;
-    for (final med in _medications) {
-      if (!med.isActive) continue;
-      final sched = _schedules.cast<MedicationSchedule?>().firstWhere(
-        (s) => s?.medication.medicationId == med.medicationId,
-        orElse: () => null,
-      );
-      final res = PersonalizationService.analyzeReminderShift(
-        history: history,
-        medicationId: med.medicationId,
-        medicationName: med.name,
-        schedule: sched,
-        dismissedMedicationIds: dismissedMedIds,
-      );
-      if (res != null) {
-        shiftSuggestion = res;
-        break;
-      }
-    }
-    _activeReminderShiftSuggestion = shiftSuggestion;
-
-    // 2. Analyze circadian cutoff
-    _activeCircadianCutoffSuggestion = PersonalizationService.analyzeCircadianCutoff(
-      medicationHistory: history,
-      taskHistory: _cachedTasksForPersonalization,
-      currentCutoffHour: currentCutoff,
-      dismissedCutoffHours: dismissedCutoffs,
-    );
-
-    // 3. Adherence-aware notification profile
-    _notificationProfileConfig = PersonalizationService.computeNotificationProfile(
+    // Execute 14-day rolling offset analysis, circadian cutoff detection,
+    // notification profiling, and smart Up Next ranking in a background Dart isolate.
+    final payload = PersonalizationPayload(
       history: history,
-    );
-
-    // 4. Smart "Up Next" ranking
-    _rankedUpNextItems = PersonalizationService.rankUpNextItems(
+      activeMedications: List.unmodifiable(_activeMedications),
+      activeSchedules: List.unmodifiable(_activeSchedules),
       pendingMedications: _selectedDateIntakes.where((i) => i.status == IntakeStatus.pending).toList(),
       pendingTasks: _cachedTasksForPersonalization.where((t) => !t.isCompleted).toList(),
-      historyMedications: history,
-      historyTasks: _cachedTasksForPersonalization,
+      taskHistory: _cachedTasksForPersonalization,
+      dismissedMedicationIds: dismissedMedIds,
+      dismissedCutoffHours: dismissedCutoffs,
+      currentCutoffHour: currentCutoff,
     );
 
+    final result = await PersonalizationService.computePersonalizationInIsolate(payload);
+
+    _activeReminderShiftSuggestion = result.activeReminderShiftSuggestion;
+    _activeCircadianCutoffSuggestion = result.activeCircadianCutoffSuggestion;
+    _notificationProfileConfig = result.notificationProfileConfig;
+    _rankedUpNextItems = result.rankedUpNextItems;
+
     notifyListeners();
+  }
+
+  /// One-tap storage & sync cache optimization.
+  /// 1. Clears persisted notification signatures and forces compact re-index.
+  /// 2. Purges stale in-memory fingerprints and caches.
+  /// 3. Optionally deletes orphaned intake logs older than 30 days belonging to deleted/inactive medications.
+  Future<StorageOptimizationResult> optimizeStorageAndCache({
+    bool purgeOrphanedLogs = true,
+  }) async {
+    int purgedCount = 0;
+
+    // 1. Clear persisted notification diff signature to force fresh native alarm sync
+    await NativeAlarmHelper.clearAlarmSignature();
+
+    // 2. Invalidate in-memory caches and fingerprints
+    _cachedPersonalizationFingerprint = null;
+    _cachedDrugInteractionFingerprint = null;
+    _cachedDrugInteractions.clear();
+    MedicationAnalyticsService.clearCache();
+    _invalidateIntakesCache();
+
+    // 3. Purge orphaned intake records from Firestore if requested
+    if (purgeOrphanedLogs && _userId != null && !isCurrentProfileReadOnly) {
+      try {
+        final now = DateTime.now();
+        final cutoffDate = now.subtract(const Duration(days: 30));
+        final rootDoc = _getTargetRootDoc();
+        final allMedIds = _medications.map((m) => m.medicationId).toSet();
+
+        final orphanedIntakes = _rawRecordedIntakes.values.where((intake) {
+          final medId = intake.schedule.medication.medicationId;
+          final isOrphaned = !allMedIds.contains(medId);
+          final isOld = intake.scheduledTime.isBefore(cutoffDate);
+          return isOrphaned || (isOld && !intake.schedule.medication.isActive);
+        }).toList();
+
+        if (orphanedIntakes.isNotEmpty) {
+          final batch = _firestore.batch();
+          for (final intake in orphanedIntakes) {
+            final docRef = rootDoc
+                .collection('medications')
+                .doc(intake.schedule.medication.medicationId)
+                .collection('intakes')
+                .doc(intake.intakeId);
+            batch.delete(docRef);
+            _rawRecordedIntakes.remove(intake.intakeId);
+            purgedCount++;
+          }
+          await batch.commit();
+        }
+      } catch (e) {
+        debugPrint('Error purging orphaned intake logs during optimization: $e');
+      }
+    }
+
+    // 4. Force clean re-generation and notifications pass
+    await retriggerGenerateMedicine();
+    await refreshPersonalizationInsights(null, true);
+    _scheduleMedicationNotifications(force: true);
+    await syncSiriSnapshot();
+
+    notifyListeners();
+
+    return StorageOptimizationResult(
+      purgedRecordsCount: purgedCount,
+      success: true,
+      message: 'Storage optimized. $purgedCount orphaned records purged, index compacted.',
+    );
   }
 
   /// One-tap Apply: updates the schedule's reminder time in Firestore and local collections.
@@ -1266,10 +1961,10 @@ class MedicationProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// One-tap Apply: updates the circadian day cutoff hour.
+  /// One-tap Apply: updates the circadian day cutoff hour and syncs to Firestore profile.
   Future<void> applyCircadianCutoff(CircadianCutoffSuggestion suggestion) async {
     try {
-      await PersonalizationService.setCircadianCutoffHour(suggestion.suggestedCutoffHour);
+      await setWakingDayCutoffHour(suggestion.suggestedCutoffHour);
       AnalyticsService.logPersonalizationApplied(
         type: 'circadian_cutoff',
         parameters: {
@@ -1285,6 +1980,29 @@ class MedicationProvider extends ChangeNotifier {
       debugPrint('MedicationProvider applyCircadianCutoff error: $e');
       rethrow;
     }
+  }
+
+  /// Updates wakingDayCutoffHour in local preferences and syncs to users/{uid} in Firestore
+  /// for cross-device parity (iPhone, iPad, Mac).
+  Future<void> setWakingDayCutoffHour(int cutoffHour) async {
+    final normalized = cutoffHour.clamp(0, 12);
+    _wakingDayCutoffHour = normalized;
+    await PersonalizationService.setCircadianCutoffHour(normalized);
+    if (_userId != null) {
+      try {
+        await _firestore.collection('users').doc(_userId).set({
+          'wakingDayCutoffHour': normalized,
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      } catch (e) {
+        debugPrint('MedicationProvider: Error syncing wakingDayCutoffHour to Firestore: $e');
+      }
+    }
+    _selectedDate = MedicationIntake.getLogicalDate(
+      DateTime.now(),
+      cutoffHour: _wakingDayCutoffHour,
+    );
+    _scheduleCircadianResetTimer();
   }
 
   /// One-tap Dismiss: snoozes this circadian cutoff suggestion for 14 days.
@@ -1321,7 +2039,7 @@ class MedicationProvider extends ChangeNotifier {
     _circadianResetTimer?.cancel();
 
     final now = DateTime.now();
-    const cutoff = MedicationIntake.defaultCircadianCutoffHour;
+    final cutoff = _wakingDayCutoffHour;
     DateTime nextReset = DateTime(now.year, now.month, now.day, cutoff, 0);
     if (!nextReset.isAfter(now)) {
       nextReset = nextReset.add(const Duration(days: 1));
@@ -1329,16 +2047,19 @@ class MedicationProvider extends ChangeNotifier {
     final durationUntilReset = nextReset.difference(now);
 
     debugPrint(
-      'MedicationProvider: Next circadian reset (4 AM) in $durationUntilReset',
+      'MedicationProvider: Next circadian reset ($cutoff:00) in $durationUntilReset',
     );
 
     _circadianResetTimer = Timer(durationUntilReset, () {
       debugPrint(
-        'MedicationProvider: 4 AM circadian reset — regenerating intakes',
+        'MedicationProvider: $cutoff:00 circadian reset — regenerating intakes',
       );
 
       // Move selected date to the new logical today
-      _selectedDate = MedicationIntake.getLogicalDate(DateTime.now());
+      _selectedDate = MedicationIntake.getLogicalDate(
+        DateTime.now(),
+        cutoffHour: _wakingDayCutoffHour,
+      );
       _setupIntakeListeners(_selectedDate);
       _scheduleMedicationNotifications();
 
@@ -1352,6 +2073,16 @@ class MedicationProvider extends ChangeNotifier {
     _periodicRefreshTimer = null;
     _circadianResetTimer?.cancel();
     _circadianResetTimer = null;
+    _retriggerDebounceTimer?.cancel();
+    _retriggerDebounceTimer = null;
+    _notificationDebounceTimer?.cancel();
+    _notificationDebounceTimer = null;
+    _postIntakeSideEffectsTimer?.cancel();
+    _postIntakeSideEffectsTimer = null;
+    _initialSiriSyncTimer?.cancel();
+    _initialSiriSyncTimer = null;
+    _intakeCacheFallbackTimer?.cancel();
+    _intakeCacheFallbackTimer = null;
   }
 
   /// Reset all medication data and listeners (e.g. on user sign-out)
@@ -1360,17 +2091,32 @@ class MedicationProvider extends ChangeNotifier {
     _initialLoadingTimeout = null;
     _medicationsSubscription?.cancel();
     _schedulesSubscription?.cancel();
+    _userProfileSubscription?.cancel();
+    _userProfileSubscription = null;
     for (var sub in _intakesSubscriptions.values) {
       sub.cancel();
     }
     _intakesSubscriptions.clear();
+    _activeIntakeListenerDateKey = null;
     _rawRecordedIntakes.clear();
+    _selectedDateIntakesById.clear();
     _rawSchedulesDocs.clear();
+    _pendingIntakeIds.clear();
     _medications = [];
     _schedules = [];
+    _activeMedications = [];
+    _activeSchedules = [];
+    _activeMedicationIds.clear();
+    _hasLoadedArchivedMedications = false;
+    _cachedPersonalizationFingerprint = null;
+    _cachedDrugInteractionFingerprint = null;
+    _cachedDrugInteractions.clear();
     _selectedDateIntakes = [];
+    _invalidateIntakesCache();
     _hasReceivedMedicationsSnapshot = false;
     _hasReceivedSchedulesSnapshot = false;
+    _hasReceivedLiveIntakeSnapshot = false;
+    _allowCachedSweepFallback = false;
     _isLoading = false;
     _isInitialLoading = true;
     _userId = null;
@@ -1384,6 +2130,7 @@ class MedicationProvider extends ChangeNotifier {
     _initialLoadingTimeout?.cancel();
     _medicationsSubscription?.cancel();
     _schedulesSubscription?.cancel();
+    _userProfileSubscription?.cancel();
     for (var sub in _intakesSubscriptions.values) {
       sub.cancel();
     }

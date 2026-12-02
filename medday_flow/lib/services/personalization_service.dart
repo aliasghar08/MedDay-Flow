@@ -1,9 +1,11 @@
+import 'dart:isolate';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:medday_flow/services/native_preferences_service.dart';
 import 'package:medday_flow/utils/catalog.dart';
 import 'package:medday_flow/utils/medication_model/frequency_and_dosage.dart';
 import 'package:medday_flow/utils/medication_model/medication_intake.dart';
+import 'package:medday_flow/utils/medication_model/medication_model.dart';
 import 'package:medday_flow/utils/medication_model/medication_schedule_model.dart';
 
 /// Notification modes calibrated to user adherence patterns.
@@ -713,4 +715,103 @@ class PersonalizationService {
     }
     return '${hours}h ${remainingMinutes}m';
   }
+
+  /// Executes 14-day rolling offset analysis, circadian cutoff detection,
+  /// notification profiling, and "Up Next" scoring in a separate background Dart isolate via Isolate.run().
+  static Future<PersonalizationComputationResult> computePersonalizationInIsolate(
+    PersonalizationPayload payload,
+  ) async {
+    return await Isolate.run(() => computePersonalizationInWorker(payload));
+  }
+}
+
+/// Serializable input payload for computing personalization analysis across Dart isolates.
+class PersonalizationPayload {
+  final List<MedicationIntake> history;
+  final List<Medication> activeMedications;
+  final List<MedicationSchedule> activeSchedules;
+  final List<MedicationIntake> pendingMedications;
+  final List<Task> pendingTasks;
+  final List<Task> taskHistory;
+  final Set<String> dismissedMedicationIds;
+  final Set<int> dismissedCutoffHours;
+  final int currentCutoffHour;
+
+  const PersonalizationPayload({
+    required this.history,
+    required this.activeMedications,
+    required this.activeSchedules,
+    required this.pendingMedications,
+    required this.pendingTasks,
+    required this.taskHistory,
+    required this.dismissedMedicationIds,
+    required this.dismissedCutoffHours,
+    required this.currentCutoffHour,
+  });
+}
+
+/// Composite result emitted by the background personalization isolate worker.
+class PersonalizationComputationResult {
+  final ReminderShiftSuggestion? activeReminderShiftSuggestion;
+  final CircadianCutoffSuggestion? activeCircadianCutoffSuggestion;
+  final NotificationProfileConfig notificationProfileConfig;
+  final List<RankedUpNextItem> rankedUpNextItems;
+
+  const PersonalizationComputationResult({
+    this.activeReminderShiftSuggestion,
+    this.activeCircadianCutoffSuggestion,
+    required this.notificationProfileConfig,
+    required this.rankedUpNextItems,
+  });
+}
+
+/// Top-level pure-Dart worker function for PersonalizationService.
+PersonalizationComputationResult computePersonalizationInWorker(PersonalizationPayload payload) {
+  // 1. Analyze reminder shifts across active medications
+  ReminderShiftSuggestion? shiftSuggestion;
+  for (final med in payload.activeMedications) {
+    final sched = payload.activeSchedules.cast<MedicationSchedule?>().firstWhere(
+      (s) => s?.medication.medicationId == med.medicationId,
+      orElse: () => null,
+    );
+    final res = PersonalizationService.analyzeReminderShift(
+      history: payload.history,
+      medicationId: med.medicationId,
+      medicationName: med.name,
+      schedule: sched,
+      dismissedMedicationIds: payload.dismissedMedicationIds,
+    );
+    if (res != null) {
+      shiftSuggestion = res;
+      break;
+    }
+  }
+
+  // 2. Analyze circadian cutoff
+  final circadianSuggestion = PersonalizationService.analyzeCircadianCutoff(
+    medicationHistory: payload.history,
+    taskHistory: payload.taskHistory,
+    currentCutoffHour: payload.currentCutoffHour,
+    dismissedCutoffHours: payload.dismissedCutoffHours,
+  );
+
+  // 3. Adherence-aware notification profile
+  final notificationProfile = PersonalizationService.computeNotificationProfile(
+    history: payload.history,
+  );
+
+  // 4. Smart Up Next ranking
+  final rankedItems = PersonalizationService.rankUpNextItems(
+    pendingMedications: payload.pendingMedications,
+    pendingTasks: payload.pendingTasks,
+    historyMedications: payload.history,
+    historyTasks: payload.taskHistory,
+  );
+
+  return PersonalizationComputationResult(
+    activeReminderShiftSuggestion: shiftSuggestion,
+    activeCircadianCutoffSuggestion: circadianSuggestion,
+    notificationProfileConfig: notificationProfile,
+    rankedUpNextItems: rankedItems,
+  );
 }

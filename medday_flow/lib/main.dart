@@ -1,5 +1,5 @@
+import 'dart:async';
 import 'dart:convert';
-import 'package:medday_flow/screens/medication_detail_page.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:medday_flow/providers/auth_provider.dart' as app_auth;
 import 'package:medday_flow/providers/medication_provider.dart';
@@ -8,6 +8,7 @@ import 'package:medday_flow/providers/theme_provider.dart';
 import 'package:medday_flow/providers/care_circle_provider.dart';
 import 'package:medday_flow/providers/settings_provider.dart';
 import 'package:medday_flow/providers/sync_provider.dart';
+import 'package:medday_flow/screens/medication_detail_page.dart';
 import 'package:medday_flow/services/native_preferences_service.dart';
 import 'package:medday_flow/services/native_siri_service.dart';
 import 'package:medday_flow/utils/alarm_helper.dart';
@@ -31,6 +32,7 @@ import 'firebase_options.dart';
 
 // Global navigator key for notifications
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
+final RouteObserver<ModalRoute<void>> appRouteObserver = RouteObserver<ModalRoute<void>>();
 
 // ✅ Tracks whether all initialization has finished
 final ValueNotifier<bool> _appReady = ValueNotifier<bool>(false);
@@ -104,8 +106,16 @@ Future<void> _runStartupTasks() async {
 
       FirebaseFirestore.instance.settings = const Settings(
         persistenceEnabled: true,
-        cacheSizeBytes: Settings.CACHE_SIZE_UNLIMITED,
+        cacheSizeBytes: 40 * 1024 * 1024, // 40 MB bounded disk cache for fast cold starts
       );
+
+      // Enable automatic local SQLite/LevelDB query indexing for O(log N) cache lookups
+      try {
+        await FirebaseFirestore.instance.persistentCacheIndexManager()?.enableIndexAutoCreation();
+        debugPrint("✅ Firestore local cache auto-indexing enabled");
+      } catch (e) {
+        debugPrint("⚠️ Firestore persistentCacheIndexManager error: $e");
+      }
 
       if (kIsWeb) {
         await FirebaseAuth.instance.setPersistence(Persistence.LOCAL);
@@ -128,10 +138,15 @@ Future<void> _runStartupTasks() async {
     // FCM + platform services run asynchronously without blocking the UI
     _initializeFCM().catchError((e) => debugPrint('FCM init non-fatal error: $e'));
     _initializePlatformServices().catchError((e) => debugPrint('Platform services non-fatal error: $e'));
-    AdService.instance.initialize().catchError((e) => debugPrint('AdService init non-fatal error: $e'));
+
+    // Initialize Google Mobile Ads on the very first post-frame callback without artificial sleep
+    // so pre-warmed adaptive banners are ready immediately while startup frames stay smooth.
+    AdService.instance
+        .initialize(deferPastFirstFrame: true)
+        .catchError((e) => debugPrint('AdService init non-fatal error: $e'));
 
     // Background task
-    resetAllTasksIfNeeded();
+    Future<void>.delayed(const Duration(milliseconds: 400), resetAllTasksIfNeeded);
 
     debugPrint('✅ All startup tasks completed');
   } catch (e) {
@@ -193,7 +208,7 @@ Future<void> _initializeFCM() async {
 
       if (message.notification != null) {
         _showNotification(
-          title: message.notification!.title ?? 'Medday Flow',
+          title: message.notification!.title ?? 'MedDay Flow',
           body: message.notification!.body ?? 'New notification',
         );
       }
@@ -353,8 +368,10 @@ class _MyAppBodyState extends State<_MyAppBody> with WidgetsBindingObserver {
       if (context != null) {
         final medProvider = Provider.of<MedicationProvider>(context, listen: false);
         final taskProvider = Provider.of<TaskProvider>(context, listen: false);
+        medProvider.onAppResumed();
         medProvider.drainAndProcessSiriLogs(
           onTaskAdded: (title) => taskProvider.addVoiceTask(title),
+          taskProvider: taskProvider,
         );
         medProvider.syncSiriSnapshot();
       }
@@ -382,6 +399,7 @@ class _MyAppBodyState extends State<_MyAppBody> with WidgetsBindingObserver {
             darkTheme: AppTheme.darkTheme,
             themeMode: themeProvider.themeMode,
             navigatorKey: navigatorKey,
+            navigatorObservers: [appRouteObserver],
             builder: (context, child) {
               return AppLockWrapper(child: child!);
             },

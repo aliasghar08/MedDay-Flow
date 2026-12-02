@@ -7,15 +7,18 @@ import 'package:medday_flow/services/care_circle_service.dart';
 import 'package:medday_flow/utils/alarm_helper.dart';
 
 class CareCircleProvider extends ChangeNotifier {
-  final CareCircleService _service;
-  final FirebaseFirestore _firestore;
+  final CareCircleService? _customService;
+  final FirebaseFirestore? _customFirestore;
+
+  FirebaseFirestore get _firestore => _customFirestore ?? FirebaseFirestore.instance;
+  CareCircleService get _service =>
+      _customService ?? CareCircleService(firestore: _firestore);
 
   CareCircleProvider({
     CareCircleService? service,
     FirebaseFirestore? firestore,
-  })  : _firestore = firestore ?? FirebaseFirestore.instance,
-        _service = service ??
-            CareCircleService(firestore: firestore ?? FirebaseFirestore.instance);
+  })  : _customFirestore = firestore,
+        _customService = service;
 
   String? _currentUserId;
   String? _currentUserDisplayName;

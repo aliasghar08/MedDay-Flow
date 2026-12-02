@@ -40,6 +40,11 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
   late TabController _tabController;
   List<MedicationIntake> _history = [];
   bool _isLoadingHistory = true;
+  bool _isLoadingMoreHistory = false;
+  bool _hasMoreHistory = false;
+  DocumentSnapshot? _lastHistoryDoc;
+  MedicationAnalyticsData? _analytics;
+  static const int _historyPageSize = 90;
 
   @override
   void initState() {
@@ -52,9 +57,31 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
     if (widget.initialHistory != null) {
       _history = List.from(widget.initialHistory!);
       _isLoadingHistory = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _recomputeAnalyticsInIsolate();
+      });
     } else {
       _loadIntakeHistory();
     }
+  }
+
+  Future<void> _recomputeAnalyticsInIsolate([MedicationSchedule? schedule]) async {
+    if (!mounted) return;
+    final medProvider = context.read<MedicationProvider>();
+    final resolvedSched = schedule ??
+        medProvider.schedules.cast<MedicationSchedule?>().firstWhere(
+              (s) => s?.medication.medicationId == widget.medication.medicationId,
+              orElse: () => null,
+            );
+    final computed = await MedicationAnalyticsService.computeAnalyticsInIsolate(
+      medication: widget.medication,
+      history: _history,
+      schedule: resolvedSched,
+    );
+    if (!mounted) return;
+    setState(() {
+      _analytics = computed;
+    });
   }
 
   @override
@@ -73,31 +100,56 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
   }
 
   Future<void> _loadIntakeHistory() async {
-    setState(() {
-      _isLoadingHistory = true;
-    });
-
     final authProvider = context.read<app_auth.AuthProvider>();
     final medProvider = context.read<MedicationProvider>();
     final userId = authProvider.user?.uid;
 
-    if (userId == null) {
+    // 1. Hydrate immediately from in-memory provider cache (0ms latency)
+    final inMemoryHistory = medProvider.historicalIntakes
+        .where((i) => i.schedule.medication.medicationId == widget.medication.medicationId)
+        .toList()
+      ..sort((a, b) => b.scheduledTime.compareTo(a.scheduledTime));
+
+    if (inMemoryHistory.isNotEmpty) {
       setState(() {
+        _history = inMemoryHistory;
         _isLoadingHistory = false;
       });
+    } else {
+      setState(() {
+        _isLoadingHistory = true;
+      });
+    }
+
+    if (userId == null) {
+      if (mounted) {
+        setState(() {
+          _isLoadingHistory = false;
+        });
+      }
       return;
     }
 
     try {
-      final snapshot = await FirebaseFirestore.instance
+      final query = FirebaseFirestore.instance
           .collection('users')
           .doc(userId)
           .collection('medications')
           .doc(widget.medication.medicationId)
           .collection('intakes')
           .orderBy('scheduledTime', descending: true)
-          .limit(500)
-          .get();
+          .limit(_historyPageSize);
+
+      // 2. Cache-first read so slow networks never stall the detail screen
+      QuerySnapshot<Map<String, dynamic>> snapshot;
+      try {
+        snapshot = await query.get(const GetOptions(source: Source.cache));
+        if (snapshot.docs.isEmpty) {
+          snapshot = await query.get();
+        }
+      } catch (_) {
+        snapshot = await query.get();
+      }
 
       final List<MedicationIntake> list = [];
       for (final doc in snapshot.docs) {
@@ -117,15 +169,88 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
         }
       }
 
+      if (!mounted) return;
       setState(() {
-        _history = list;
+        if (list.isNotEmpty || _history.isEmpty) {
+          _history = list;
+        }
+        _lastHistoryDoc = snapshot.docs.isNotEmpty ? snapshot.docs.last : null;
+        _hasMoreHistory = snapshot.docs.length >= _historyPageSize;
       });
+      await _recomputeAnalyticsInIsolate();
     } catch (e) {
       debugPrint('Error loading intake history: $e');
     } finally {
+      if (mounted) {
+        setState(() {
+          _isLoadingHistory = false;
+        });
+      }
+    }
+  }
+
+  /// Cursor-based pagination for loading older intake logs (90 at a time).
+  Future<void> _loadMoreIntakeHistory() async {
+    if (_isLoadingMoreHistory || !_hasMoreHistory || _lastHistoryDoc == null) return;
+    final authProvider = context.read<app_auth.AuthProvider>();
+    final medProvider = context.read<MedicationProvider>();
+    final userId = authProvider.user?.uid;
+    if (userId == null) return;
+
+    setState(() {
+      _isLoadingMoreHistory = true;
+    });
+
+    try {
+      final snapshot = await FirebaseFirestore.instance
+          .collection('users')
+          .doc(userId)
+          .collection('medications')
+          .doc(widget.medication.medicationId)
+          .collection('intakes')
+          .orderBy('scheduledTime', descending: true)
+          .startAfterDocument(_lastHistoryDoc!)
+          .limit(_historyPageSize)
+          .get();
+
+      final List<MedicationIntake> older = [];
+      final existingIds = _history.map((i) => i.intakeId).toSet();
+      for (final doc in snapshot.docs) {
+        try {
+          final data = doc.data();
+          final scheduleId = data['scheduleId'];
+          MedicationSchedule? sched;
+          try {
+            sched = medProvider.schedules
+                .firstWhere((s) => s.scheduleId == scheduleId);
+          } catch (_) {
+            sched = null;
+          }
+          final intake = MedicationIntake.fromMap(data, doc.id, sched);
+          if (!existingIds.contains(intake.intakeId)) {
+            older.add(intake);
+            existingIds.add(intake.intakeId);
+          }
+        } catch (e) {
+          debugPrint('Error parsing older history intake: $e');
+        }
+      }
+
+      if (!mounted) return;
       setState(() {
-        _isLoadingHistory = false;
+        _history.addAll(older);
+        _lastHistoryDoc = snapshot.docs.isNotEmpty ? snapshot.docs.last : _lastHistoryDoc;
+        _hasMoreHistory = snapshot.docs.length >= _historyPageSize;
       });
+      await _recomputeAnalyticsInIsolate();
+    } catch (e) {
+      debugPrint('Error loading older intake history: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isLoadingMoreHistory = false;
+        });
+      }
     }
   }
 
@@ -147,11 +272,12 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
     final totalLogged = _history.length;
     final adherenceRate = totalLogged > 0 ? (takenCount / totalLogged) : 1.0;
 
-    final analytics = MedicationAnalyticsService.computeAnalytics(
-      medication: widget.medication,
-      history: _history,
-      schedule: schedule,
-    );
+    final analytics = _analytics ??
+        MedicationAnalyticsService.computeAnalytics(
+          medication: widget.medication,
+          history: _history.length <= 30 ? _history : const [],
+          schedule: schedule,
+        );
 
     return Scaffold(
       backgroundColor: isDark ? const Color(0xFF121212) : const Color(0xFFF6F8FA),
@@ -2075,8 +2201,22 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
         Expanded(
           child: ListView.builder(
             padding: const EdgeInsets.all(16),
-            itemCount: _history.length,
+            itemCount: _history.length + (_hasMoreHistory ? 1 : 0),
             itemBuilder: (context, index) {
+              if (index == _history.length) {
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Center(
+                    child: _isLoadingMoreHistory
+                        ? const CircularProgressIndicator()
+                        : OutlinedButton.icon(
+                            icon: const Icon(Icons.history_rounded, size: 18),
+                            label: const Text('Load Older History'),
+                            onPressed: _loadMoreIntakeHistory,
+                          ),
+                  ),
+                );
+              }
               final intake = _history[index];
               final isTaken = intake.status == IntakeStatus.taken;
               final isSkipped = intake.status == IntakeStatus.skipped;
@@ -2253,7 +2393,11 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
                 onTap: () async {
                   Navigator.pop(ctx);
                   try {
-                    await context.read<MedicationProvider>().markIntake(intake: intake, status: IntakeStatus.pending);
+                    await context.read<MedicationProvider>().markIntake(
+                      intake: intake,
+                      status: IntakeStatus.pending,
+                      allowDowngrade: true,
+                    );
                     _loadIntakeHistory();
                   } catch (e) {
                     if (context.mounted) {

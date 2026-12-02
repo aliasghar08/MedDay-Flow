@@ -190,4 +190,91 @@ void main() {
       expect(takenIntake.actualTime, isNotNull);
     });
   });
+
+  group('Optimistic & Non-Blocking Persistence Pipeline Tests', () {
+    test('MedicationProvider.saveMedication, markIntake, toggleMedicationActive, and deleteMedication update state optimistically in <16ms', () async {
+      final medProvider = MedicationProvider();
+      final now = DateTime.now();
+
+      final med = Medication(
+        medicationId: 'med_opt_1',
+        name: 'Metformin ER',
+        dosage: 500,
+        unit: DosageUnit.mg,
+        createdAt: now,
+      );
+      final schedule = MedicationSchedule(
+        scheduleId: 'sched_opt_1',
+        medication: med,
+        startDate: now.subtract(const Duration(days: 1)),
+        frequency: MedicationFrequency.daily,
+        timesPerDay: const [TimeOfDay(hour: 8, minute: 0), TimeOfDay(hour: 20, minute: 0)],
+        createdAt: now,
+      );
+
+      final sw = Stopwatch()..start();
+      await medProvider.saveMedication(medication: med, schedule: schedule);
+      sw.stop();
+
+      // Must complete synchronously in memory well under a single 16ms frame budget
+      expect(sw.elapsedMilliseconds, lessThan(16));
+      expect(medProvider.medications.length, equals(1));
+      expect(medProvider.medications.first.name, equals('Metformin ER'));
+      expect(medProvider.schedules.length, equals(1));
+      expect(medProvider.selectedDateIntakes.length, equals(2));
+
+      // Optimistic markIntake updates both selectedDateIntakes and historicalIntakes immediately
+      final targetIntake = medProvider.selectedDateIntakes.first;
+      final markSw = Stopwatch()..start();
+      await medProvider.markIntake(
+        intake: targetIntake,
+        status: IntakeStatus.taken,
+        actualTime: now,
+      );
+      markSw.stop();
+      expect(markSw.elapsedMilliseconds, lessThan(16));
+      expect(medProvider.takenIntakesCount, equals(1));
+      expect(medProvider.historicalIntakes.any((i) => i.intakeId == targetIntake.intakeId && i.status == IntakeStatus.taken), isTrue);
+
+      // Optimistic toggleMedicationActive updates activeMedicationCount & clears active intakes immediately
+      await medProvider.toggleMedicationActive('med_opt_1', false);
+      expect(medProvider.activeMedicationCount, equals(0));
+      expect(medProvider.selectedDateIntakes, isEmpty);
+
+      // Optimistic deleteMedication removes medication, schedule, and intakes immediately
+      await medProvider.deleteMedication('med_opt_1');
+      expect(medProvider.medications, isEmpty);
+      expect(medProvider.schedules, isEmpty);
+      expect(medProvider.historicalIntakes, isEmpty);
+
+      medProvider.dispose();
+    });
+
+    test('TaskProvider optimistic insert, replace, delete, and bounded query limit constant work in <16ms', () async {
+      final taskProvider = TaskProvider();
+      expect(TaskProvider.maxActiveTasksQueryLimit, equals(250));
+
+      final sw = Stopwatch()..start();
+      final created = await taskProvider.addTask(
+        title: 'Refill Prescription',
+        detail: 'Call pharmacy',
+        date: DateTime.now().add(const Duration(hours: 1)),
+      );
+      sw.stop();
+
+      expect(sw.elapsedMilliseconds, lessThan(16));
+      expect(created, isNotNull);
+      expect(taskProvider.tasks.length, equals(1));
+
+      final edited = created!.copyWith(title: 'Refill Prescription Updated');
+      taskProvider.replaceTaskOptimistically(edited);
+      expect(taskProvider.displayTasks.first.title, equals('Refill Prescription Updated'));
+
+      taskProvider.deleteTaskOptimistically(created.docId!);
+      expect(taskProvider.tasks, isEmpty);
+      expect(taskProvider.displayTasks, isEmpty);
+
+      taskProvider.dispose();
+    });
+  });
 }

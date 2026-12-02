@@ -123,12 +123,21 @@ class _ItemDetailPageState extends State<ItemDetailPage> {
       final uid = FirebaseAuth.instance.currentUser?.uid;
       if (uid == null) return;
 
-      final doc = await FirebaseFirestore.instance
+      final docRef = FirebaseFirestore.instance
           .collection('users')
           .doc(uid)
           .collection('tasks')
-          .doc(widget.task.docId)
-          .get(const GetOptions(source: Source.serverAndCache));
+          .doc(widget.task.docId);
+
+      DocumentSnapshot<Map<String, dynamic>> doc;
+      try {
+        doc = await docRef.get(const GetOptions(source: Source.cache));
+        if (!doc.exists) {
+          doc = await docRef.get();
+        }
+      } catch (_) {
+        doc = await docRef.get();
+      }
 
       if (!doc.exists) return;
 
@@ -641,12 +650,16 @@ class _ItemDetailPageState extends State<ItemDetailPage> {
                               color: _getRecurrenceColor(),
                             ),
                             const SizedBox(width: 8),
-                            Text(
-                              "Notification Schedule",
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                                color: _getRecurrenceColor(),
+                            Expanded(
+                              child: Text(
+                                "Notification Schedule",
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.bold,
+                                  color: _getRecurrenceColor(),
+                                ),
                               ),
                             ),
                           ],

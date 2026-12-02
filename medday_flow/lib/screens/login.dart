@@ -82,7 +82,7 @@ class _LoginPageState extends State<LoginPage> {
     setState(() => _isPasskeyLoading = true);
     try {
       final authenticated = await _passkeyAuthService.verifyWithPasskey(
-        reason: 'Verify with Passkey to sign in to Medday Flow',
+        reason: 'Verify with Passkey to sign in to MedDay Flow',
       );
 
       if (!mounted) return;

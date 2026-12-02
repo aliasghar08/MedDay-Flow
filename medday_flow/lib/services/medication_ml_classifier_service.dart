@@ -1,3 +1,4 @@
+import 'dart:isolate';
 import 'package:medday_flow/utils/medication_model/frequency_and_dosage.dart';
 import 'package:medday_flow/utils/medication_model/medication_classes.dart';
 import 'package:medday_flow/widgets/medication_pill_graphic.dart';
@@ -27,6 +28,24 @@ class MedicationMLPrediction {
 /// Uses WHO INN (International Nonproprietary Names) / USAN therapeutic stem tokenization,
 /// TF-IDF character n-gram cosine matching, and chemical entity recognition.
 class MedicationMLClassifierService {
+  // Pre-compiled hoisted regular expressions for zero heap allocation during parsing
+  static final RegExp _nonAlphaNumHyphenRegex = RegExp(r'[^a-z0-9\-\s]');
+  static final RegExp _whitespaceRegex = RegExp(r'\s+');
+  static final RegExp _pureDosageRegex = RegExp(r'^\d+(\.\d+)?(mg|mcg|g|ml|iu|units)?$');
+  static final RegExp _nonAlphaNumRegex = RegExp(r'[^a-z0-9]+');
+  static final RegExp _dosageExtractRegex = RegExp(
+    r'(\d+(?:\.\d+)?)\s*(mg|mcg|g|ml|iu|units|drops|puffs)\b',
+    caseSensitive: false,
+  );
+
+  // In-memory 32-entry LRU memoization cache
+  static const int _maxLruCapacity = 32;
+  static final Map<String, MedicationMLPrediction> _predictionLruCache = {};
+
+  static void clearCache() {
+    _predictionLruCache.clear();
+  }
+
   // Common pharmaceutical salt and formulation stop words
   static const Set<String> _saltStopWords = {
     'hydrochloride', 'hcl', 'sodium', 'potassium', 'calcium', 'maleate',
@@ -271,11 +290,20 @@ class MedicationMLClassifierService {
 
   /// Main inference method: Predicts medication class, shape, unit, and dosage from formula text
   static MedicationMLPrediction predict(String formulaText) {
-    if (formulaText.trim().isEmpty) {
+    final raw = formulaText.trim();
+    if (raw.isEmpty) {
       return const MedicationMLPrediction();
     }
 
-    final raw = formulaText.trim();
+    final cacheKey = raw.toLowerCase();
+    final cached = _predictionLruCache[cacheKey];
+    if (cached != null) {
+      // Refresh LRU recency
+      _predictionLruCache.remove(cacheKey);
+      _predictionLruCache[cacheKey] = cached;
+      return cached;
+    }
+
     final cleanTokens = _tokenizeAndClean(raw);
     final normalized = cleanTokens.join(' ');
 
@@ -367,14 +395,14 @@ class MedicationMLClassifierService {
 
   static List<String> _tokenizeAndClean(String text) {
     // Replace non-alphanumeric except hyphen and space
-    final sanitized = text.toLowerCase().replaceAll(RegExp(r'[^a-z0-9\-\s]'), ' ');
-    final parts = sanitized.split(RegExp(r'\s+'));
+    final sanitized = text.toLowerCase().replaceAll(_nonAlphaNumHyphenRegex, ' ');
+    final parts = sanitized.split(_whitespaceRegex);
 
     final List<String> clean = [];
     for (final p in parts) {
       final trimmed = p.trim();
       // Drop pure dosage numbers or salt stop words
-      if (trimmed.isEmpty || RegExp(r'^\d+(\.\d+)?(mg|mcg|g|ml|iu|units)?$').hasMatch(trimmed)) {
+      if (trimmed.isEmpty || _pureDosageRegex.hasMatch(trimmed)) {
         continue;
       }
       if (!_saltStopWords.contains(trimmed)) {
@@ -386,9 +414,9 @@ class MedicationMLClassifierService {
 
   static double _computeSimilarityScore(String query, MedicationClassInfo cls) {
     double score = 0.0;
-    final clsTokens = '${cls.name} ${cls.category} ${cls.examples}'.toLowerCase().split(RegExp(r'[^a-z0-9]+'));
+    final clsTokens = '${cls.name} ${cls.category} ${cls.examples}'.toLowerCase().split(_nonAlphaNumRegex);
 
-    final queryWords = query.split(RegExp(r'\s+'));
+    final queryWords = query.split(_whitespaceRegex);
     for (final q in queryWords) {
       if (q.length < 3) continue;
       for (final target in clsTokens) {
@@ -437,8 +465,7 @@ class MedicationMLClassifierService {
     double? extractedDosage;
     DosageUnit? suggestedUnit;
 
-    final dosageMatch = RegExp(r'(\d+(?:\.\d+)?)\s*(mg|mcg|g|ml|iu|units|drops|puffs)\b', caseSensitive: false)
-        .firstMatch(rawText);
+    final dosageMatch = _dosageExtractRegex.firstMatch(rawText);
     if (dosageMatch != null) {
       extractedDosage = double.tryParse(dosageMatch.group(1)!);
       final unitStr = dosageMatch.group(2)!.toLowerCase();
@@ -477,7 +504,7 @@ class MedicationMLClassifierService {
       suggestedShape = MedicationShape.capsule;
     }
 
-    return MedicationMLPrediction(
+    final prediction = MedicationMLPrediction(
       predictedClass: classInfo,
       confidence: confidence,
       matchedFeature: feature,
@@ -485,5 +512,32 @@ class MedicationMLClassifierService {
       suggestedUnit: suggestedUnit,
       extractedDosage: extractedDosage,
     );
+
+    final cacheKey = rawText.trim().toLowerCase();
+    if (cacheKey.isNotEmpty) {
+      if (_predictionLruCache.length >= _maxLruCapacity) {
+        _predictionLruCache.remove(_predictionLruCache.keys.first);
+      }
+      _predictionLruCache[cacheKey] = prediction;
+    }
+
+    return prediction;
   }
+
+  /// Predicts medication class, shape, unit, and dosage in a background Dart isolate via Isolate.run().
+  static Future<MedicationMLPrediction> predictInIsolate(String formulaText) async {
+    final payload = MedicationMLPayload(formulaText);
+    return await Isolate.run(() => predictMLInWorker(payload));
+  }
+}
+
+/// Container for passing chemical formula text across isolate boundaries.
+class MedicationMLPayload {
+  final String formulaText;
+  const MedicationMLPayload(this.formulaText);
+}
+
+/// Top-level pure-Dart worker function for MedicationMLClassifierService.
+MedicationMLPrediction predictMLInWorker(MedicationMLPayload payload) {
+  return MedicationMLClassifierService.predict(payload.formulaText);
 }

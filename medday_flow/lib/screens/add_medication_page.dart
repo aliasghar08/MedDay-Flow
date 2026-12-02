@@ -565,15 +565,21 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Row(
-              children: [
-                Icon(Icons.stairs_rounded, size: 20, color: Color(0xFF2563EB)),
-                SizedBox(width: 8),
-                Text(
-                  'Tapering / Titration Schedule',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                ),
-              ],
+            const Expanded(
+              child: Row(
+                children: [
+                  Icon(Icons.stairs_rounded, size: 20, color: Color(0xFF2563EB)),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Tapering / Titration Schedule',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
+              ),
             ),
             Switch(
               value: _isTapering,
@@ -616,7 +622,11 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -633,7 +643,6 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
                         ),
                       ),
                     ),
-                    const Spacer(),
                     TextButton.icon(
                       style: TextButton.styleFrom(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -690,15 +699,21 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Row(
-              children: [
-                Icon(Icons.link_rounded, size: 20, color: Color(0xFF0284C7)),
-                SizedBox(width: 8),
-                Text(
-                  'Habit-Stacked (Routine)',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                ),
-              ],
+            const Expanded(
+              child: Row(
+                children: [
+                  Icon(Icons.link_rounded, size: 20, color: Color(0xFF0284C7)),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Habit-Stacked (Routine)',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
+              ),
             ),
             Switch(
               value: _isHabitStacked,
@@ -746,7 +761,9 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
                 const SizedBox(height: 8),
                 if (activeTasks.isNotEmpty) ...[
                   DropdownButtonFormField<String>(
-                    initialValue: _linkedTaskId ?? (activeTasks.isNotEmpty ? activeTasks.first.docId : null),
+                    initialValue: activeTasks.any((t) => t.docId == _linkedTaskId)
+                        ? _linkedTaskId
+                        : activeTasks.first.docId,
                     isExpanded: true,
                     decoration: const InputDecoration(
                       labelText: 'Linked Task',
@@ -768,7 +785,15 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
                   ),
                 ] else ...[
                   DropdownButtonFormField<String>(
-                    initialValue: _linkedTaskTitle ?? 'Morning Coffee',
+                    initialValue: const [
+                      'Morning Coffee',
+                      'Brushing Teeth',
+                      'Workout',
+                      'Dinner Routine',
+                      'Bedtime Routine',
+                    ].contains(_linkedTaskTitle)
+                        ? _linkedTaskTitle
+                        : 'Morning Coffee',
                     isExpanded: true,
                     decoration: const InputDecoration(
                       labelText: 'Routine Trigger',
@@ -802,15 +827,16 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
                 const SizedBox(height: 8),
                 DropdownButtonFormField<int>(
                   initialValue: _triggerOffsetMinutes,
+                  isExpanded: true,
                   decoration: const InputDecoration(
                     labelText: 'Timing Offset',
                     border: OutlineInputBorder(),
                   ),
                   items: const [
-                    DropdownMenuItem(value: 0, child: Text('Immediately upon task completion')),
-                    DropdownMenuItem(value: 15, child: Text('15 minutes after task completion')),
-                    DropdownMenuItem(value: 30, child: Text('30 minutes after task completion')),
-                    DropdownMenuItem(value: -30, child: Text('30 minutes before task')),
+                    DropdownMenuItem(value: 0, child: Text('Immediately upon task completion', overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem(value: 15, child: Text('15 minutes after task completion', overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem(value: 30, child: Text('30 minutes after task completion', overflow: TextOverflow.ellipsis)),
+                    DropdownMenuItem(value: -30, child: Text('30 minutes before task', overflow: TextOverflow.ellipsis)),
                   ],
                   onChanged: (val) {
                     if (val != null) setState(() => _triggerOffsetMinutes = val);
@@ -870,9 +896,13 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text(
-              'Intake Times',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            const Expanded(
+              child: Text(
+                'Intake Times',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
             ),
             IconButton(
               onPressed: _addTime,
@@ -913,9 +943,13 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text(
-              'Specific Dates',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            const Expanded(
+              child: Text(
+                'Specific Dates',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
             ),
             IconButton(
               onPressed: _addCustomDate,
@@ -1349,26 +1383,29 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
                                     width: 2,
                                   ),
                                 ),
-                                child: Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Icon(
-                                      item['icon'] as IconData,
-                                      size: 24,
-                                      color: isSel ? Colors.blueAccent : Colors.grey,
-                                    ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      item['name'] as String,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        fontWeight: isSel ? FontWeight.bold : FontWeight.normal,
-                                        color: isSel ? Colors.blueAccent : (isDark ? Colors.grey.shade300 : Colors.black87),
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(
+                                        item['icon'] as IconData,
+                                        size: 24,
+                                        color: isSel ? Colors.blueAccent : Colors.grey,
                                       ),
-                                    ),
-                                  ],
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        item['name'] as String,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: isSel ? FontWeight.bold : FontWeight.normal,
+                                          color: isSel ? Colors.blueAccent : (isDark ? Colors.grey.shade300 : Colors.black87),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             );

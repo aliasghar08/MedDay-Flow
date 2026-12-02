@@ -1,4 +1,8 @@
+import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:medday_flow/providers/task_provider.dart';
+import 'package:medday_flow/providers/sync_provider.dart';
+import 'package:medday_flow/services/custom_state_management.dart';
 import 'package:medday_flow/utils/alarm_helper.dart';
 
 import 'package:firebase_auth/firebase_auth.dart';
@@ -162,18 +166,26 @@ class _EditTaskPageState extends State<EditTaskPage> {
       (taskId + time.toIso8601String()).hashCode.abs();
 
   Future<List<DateTime>> loadNotificationTimes(Task task) async {
+    if (task.notificationTimes.isNotEmpty) {
+      return List<DateTime>.from(task.notificationTimes);
+    }
     List<DateTime> notificationTimes = [];
     try {
       final uid = FirebaseAuth.instance.currentUser?.uid;
       if (uid == null) return notificationTimes;
 
-      final snapshot =
-          await FirebaseFirestore.instance
-              .collection('users')
-              .doc(uid)
-              .collection('tasks')
-              .doc(task.docId)
-              .get();
+      final docRef = FirebaseFirestore.instance
+          .collection('users')
+          .doc(uid)
+          .collection('tasks')
+          .doc(task.docId);
+
+      DocumentSnapshot<Map<String, dynamic>> snapshot;
+      try {
+        snapshot = await docRef.get(const GetOptions(source: Source.cache));
+      } catch (_) {
+        snapshot = await docRef.get();
+      }
 
       final data = snapshot.data();
       if (data != null && data['notificationTimes'] != null) {
@@ -661,26 +673,65 @@ class _EditTaskPageState extends State<EditTaskPage> {
         }
       }
 
-      // 🚀 FIRST: Save to Firestore immediately
-      await FirebaseFirestore.instance
-          .collection('users')
-          .doc(user.uid)
-          .collection('tasks')
-          .doc(widget.task.docId)
-          .update(updateData);
+      // 🚀 FIRST: Optimistically update TaskProvider in memory (<1ms)
+      final taskId = widget.task.docId!;
+      final optimisticTask = widget.task.copyWith(
+        title: newTitle,
+        detail: _detailController.text.trim(),
+        date: selectedDate,
+        isCompleted: isCompleted,
+        completedAt: isCompleted ? now : null,
+        notificationTimes: _notificationTimesNotifier.value,
+        notificationRecurrence: _notificationRecurrenceNotifier.value.name,
+        notificationRecurrenceTime: {
+          'hour': _recurringTimeNotifier.value.hour,
+          'minute': _recurringTimeNotifier.value.minute,
+        },
+        selectedDays: _selectedDaysNotifier.value,
+      );
 
-      debugPrint("✅ Task '$newTitle' successfully updated in Firestore");
+      // Write-once guard: if no task fields changed and no edit note was added, skip Firestore write & sync
+      if (TaskProvider.areTaskFieldsEqual(widget.task, optimisticTask) &&
+          editNote.isEmpty) {
+        if (mounted) Navigator.pop(context, true);
+        return;
+      }
 
-      // 🚀 SECOND: Show immediate success message
+      try {
+        final tp = context.read<TaskProvider>();
+        tp.replaceTaskOptimistically(optimisticTask);
+        try {
+          final sp = context.read<SyncProvider>();
+          sp.queueDirtyTasksSync(
+            allTasks: tp.displayTasks,
+            dirtyTaskIds: tp.dirtyTaskIds,
+          );
+        } catch (_) {}
+      } catch (_) {}
+
+      // 🚀 SECOND: Show immediate success message and navigate back without blocking
       _showSnackBar("✅ Task updated successfully!");
-
-      // 🚀 THIRD: Navigate back immediately
       if (mounted) Navigator.pop(context, true);
 
-      // 🚀 FOURTH: Handle notifications in background (after navigation)
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _handleNotifications(widget.task.docId!, newTitle, selectedDate);
-      });
+      // 🚀 THIRD: Persist to Firestore & reschedule notifications in the background
+      unawaited(() async {
+        try {
+          await FirebaseFirestore.instance
+              .collection('users')
+              .doc(user.uid)
+              .collection('tasks')
+              .doc(taskId)
+              .update(updateData);
+          debugPrint("✅ Task '$newTitle' successfully updated in Firestore");
+        } catch (e) {
+          debugPrint("❌ Background Firestore task update error: $e");
+        }
+        try {
+          await _handleNotifications(taskId, newTitle, selectedDate);
+        } catch (e) {
+          debugPrint("❌ Background task notification update error: $e");
+        }
+      }());
     } catch (e, stack) {
       debugPrint("❌ Error updating task: $e\n$stack");
       _showSnackBar("❌ Failed to update task: ${e.toString()}");
@@ -774,6 +825,7 @@ class _EditTaskPageState extends State<EditTaskPage> {
               builder: (_, recurrence, _) {
                 return DropdownButtonFormField<NotificationRecurrence>(
                   initialValue: recurrence,
+                  isExpanded: true,
                   decoration: InputDecoration(
                     labelText: "How often?",
                     border: OutlineInputBorder(
@@ -793,9 +845,13 @@ class _EditTaskPageState extends State<EditTaskPage> {
                                 size: 20,
                               ),
                               const SizedBox(width: 12),
-                              Text(
-                                recurrence.label,
-                                style: TextStyle(color: recurrence.color),
+                              Expanded(
+                                child: Text(
+                                  recurrence.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(color: recurrence.color),
+                                ),
                               ),
                             ],
                           ),
@@ -1590,7 +1646,7 @@ class _EditTaskPageState extends State<EditTaskPage> {
 
   Widget _buildInfoChip(IconData icon, String text) {
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
       decoration: BoxDecoration(
         color: Colors.grey[50],
         borderRadius: BorderRadius.circular(8),
@@ -1599,13 +1655,17 @@ class _EditTaskPageState extends State<EditTaskPage> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 18, color: Colors.grey[600]),
-          const SizedBox(width: 8),
+          Icon(icon, size: 17, color: Colors.grey[600]),
+          const SizedBox(width: 6),
           Expanded(
-            child: Text(
-              text,
-              style: TextStyle(color: Colors.grey[800]),
-              overflow: TextOverflow.ellipsis,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                text,
+                maxLines: 1,
+                style: TextStyle(color: Colors.grey[800], fontWeight: FontWeight.w500),
+              ),
             ),
           ),
         ],

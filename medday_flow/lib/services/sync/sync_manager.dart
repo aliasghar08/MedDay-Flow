@@ -8,7 +8,7 @@ import 'package:medday_flow/utils/medication_model/medication_intake.dart';
 import 'package:medday_flow/utils/catalog.dart';
 import 'package:flutter/foundation.dart';
 
-/// Master orchestrator for Medday Flow integrations & data synchronization
+/// Master orchestrator for MedDay Flow integrations & data synchronization
 class SyncManager {
   static const String _configKey = 'daily_planner_sync_config';
   static const String _logsKey = 'daily_planner_sync_logs';

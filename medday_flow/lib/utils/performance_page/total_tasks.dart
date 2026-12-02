@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:medday_flow/widgets/ad_banner_widget.dart';
+import 'package:medday_flow/widgets/native_ad_card_widget.dart';
 import 'package:medday_flow/widgets/charts/custom_charts.dart';
 import 'package:medday_flow/widgets/premium_animations.dart';
 import 'package:flutter/material.dart';
@@ -36,12 +37,22 @@ class _AdvancedPerformancePageState extends State<TotalTasks> {
   Future<void> fetchTaskStats(User user) async {
     setState(() => isLoading = true);
     try {
-      final snapshot = await FirebaseFirestore.instance
+      final query = FirebaseFirestore.instance
           .collection('users')
           .doc(user.uid)
           .collection('tasks')
           .orderBy('date')
-          .get();
+          .limit(250);
+
+      QuerySnapshot<Map<String, dynamic>> snapshot;
+      try {
+        snapshot = await query.get(const GetOptions(source: Source.cache));
+        if (snapshot.docs.isEmpty) {
+          snapshot = await query.get();
+        }
+      } catch (_) {
+        snapshot = await query.get();
+      }
 
       final tasks = snapshot.docs.map((doc) {
         final data = doc.data();
@@ -243,7 +254,8 @@ class _AdvancedPerformancePageState extends State<TotalTasks> {
                           sectionsSpace: 3,
                         ),
                       ),
-                const SizedBox(height: 20),
+                const NativeAdCardWidget(variant: NativeCardVariant.auto),
+                const SizedBox(height: 12),
                 Text("Completed Tasks (Last 7 Days)",
                     style: theme.textTheme.titleMedium),
                 const SizedBox(height: 10),

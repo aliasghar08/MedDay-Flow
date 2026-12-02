@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'package:medday_flow/providers/task_provider.dart';
+import 'package:medday_flow/providers/sync_provider.dart';
+import 'package:medday_flow/services/custom_state_management.dart';
 import 'package:medday_flow/utils/alarm_helper.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -623,9 +627,20 @@ class _AddTaskPageState extends State<AddTaskPage> {
         "Creating task of type: ${_selectedType.name} - ${newTask.runtimeType}"
       );
 
-      await newTaskRef.set(newTask.toMap());
-      debugPrint("✅ Task '$title' successfully added to Firestore");
+      // 1. Optimistically update TaskProvider immediately (<1ms)
+      try {
+        final tp = context.read<TaskProvider>();
+        tp.insertTaskOptimistically(newTask);
+        try {
+          final sp = context.read<SyncProvider>();
+          sp.queueDirtyTasksSync(
+            allTasks: tp.displayTasks,
+            dirtyTaskIds: tp.dirtyTaskIds,
+          );
+        } catch (_) {}
+      } catch (_) {}
 
+      // 2. Dismiss screen immediately without waiting for network ACK or native alarm channel
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -634,16 +649,23 @@ class _AddTaskPageState extends State<AddTaskPage> {
             duration: const Duration(seconds: 3),
           ),
         );
-      }
-
-      if (mounted) {
         Navigator.pop(context, true);
       }
 
-      // Schedule notifications in background
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _scheduleNotifications(newTaskRef.id, title, taskDate);
-      });
+      // 3. Persist to Firestore & schedule native notifications in the background
+      unawaited(() async {
+        try {
+          await newTaskRef.set(newTask.toMap());
+          debugPrint("✅ Task '$title' successfully added to Firestore");
+        } catch (e) {
+          debugPrint("❌ Background Firestore task write error: $e");
+        }
+        try {
+          await _scheduleNotifications(newTaskRef.id, title, taskDate);
+        } catch (e) {
+          debugPrint("❌ Background task notification schedule error: $e");
+        }
+      }());
     } catch (e, stack) {
       debugPrint("❌ Error adding task: $e");
       debugPrint("Stack trace:\n$stack");
@@ -858,6 +880,7 @@ class _AddTaskPageState extends State<AddTaskPage> {
             // Recurrence Type Selection
             DropdownButtonFormField<NotificationRecurrence>(
               initialValue: _notificationRecurrence,
+              isExpanded: true,
               decoration: InputDecoration(
                 labelText: "How often?",
                 border: OutlineInputBorder(
@@ -878,9 +901,13 @@ class _AddTaskPageState extends State<AddTaskPage> {
                         size: 20,
                       ),
                       const SizedBox(width: 12),
-                      Text(
-                        recurrence.label,
-                        style: TextStyle(color: recurrence.color),
+                      Expanded(
+                        child: Text(
+                          recurrence.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: recurrence.color),
+                        ),
                       ),
                     ],
                   ),
@@ -1040,7 +1067,7 @@ class _AddTaskPageState extends State<AddTaskPage> {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                "✅ Native Alarm System Active",
+                "Native Alarm System Active",
                 style: TextStyle(
                   color: Colors.green[800],
                   fontWeight: FontWeight.w500,
@@ -1065,7 +1092,7 @@ class _AddTaskPageState extends State<AddTaskPage> {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                "⚠️ Using Fallback Notification System",
+                "Using Fallback Notification System",
                 style: TextStyle(
                   color: Colors.orange[800],
                   fontWeight: FontWeight.w500,
@@ -1121,6 +1148,7 @@ class _AddTaskPageState extends State<AddTaskPage> {
                       const SizedBox(height: 8),
                       DropdownButtonFormField<TaskType>(
                         initialValue: _selectedType,
+                        isExpanded: true,
                         decoration: InputDecoration(
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(12),
@@ -1141,9 +1169,13 @@ class _AddTaskPageState extends State<AddTaskPage> {
                                       size: 20,
                                     ),
                                     const SizedBox(width: 12),
-                                    Text(
-                                      type.label,
-                                      style: TextStyle(color: type.color),
+                                    Expanded(
+                                      child: Text(
+                                        type.label,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(color: type.color),
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -1459,6 +1491,7 @@ class _AddTaskPageState extends State<AddTaskPage> {
                       ),
                     ),
                   ),
+              const SizedBox(height: 80),
             ],
           ),
         ),
@@ -1509,7 +1542,7 @@ class _AddTaskPageState extends State<AddTaskPage> {
 
   Widget _buildInfoChip(IconData icon, String text) {
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
       decoration: BoxDecoration(
         color: Colors.grey[50],
         borderRadius: BorderRadius.circular(8),
@@ -1518,13 +1551,17 @@ class _AddTaskPageState extends State<AddTaskPage> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 18, color: Colors.grey[600]),
-          const SizedBox(width: 8),
+          Icon(icon, size: 17, color: Colors.grey[600]),
+          const SizedBox(width: 6),
           Expanded(
-            child: Text(
-              text,
-              style: TextStyle(color: Colors.grey[800]),
-              overflow: TextOverflow.ellipsis,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                text,
+                maxLines: 1,
+                style: TextStyle(color: Colors.grey[800], fontWeight: FontWeight.w500),
+              ),
             ),
           ),
         ],

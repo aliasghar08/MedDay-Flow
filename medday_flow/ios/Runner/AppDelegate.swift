@@ -9,6 +9,13 @@ import Network
 
   static weak var shared: AppDelegate?
 
+  /// Shared concurrent GCD worker queue for background processing (Spotlight, alarms, preferences)
+  static let workerQueue = DispatchQueue(
+    label: "com.dartnexuslab.meddayflow.worker",
+    qos: .utility,
+    attributes: .concurrent
+  )
+
   // 1. Create a shared Flutter Engine
   lazy var flutterEngine = FlutterEngine(name: "medday_flow_engine")
 
@@ -50,7 +57,9 @@ import Network
 
     AppDelegate.shared = self
     if #available(iOS 16.0, *) {
-      MedDayAppShortcuts.updateAppShortcutParameters()
+      AppDelegate.workerQueue.async {
+        MedDayAppShortcuts.updateAppShortcutParameters()
+      }
     }
 
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
@@ -236,54 +245,51 @@ import Network
 
       let rawId = (args["id"] as? NSNumber)?.intValue ?? 0
       let id = rawId != 0 ? abs(rawId) : Int(Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 100000)) + 1
-      let title = args["title"] as? String ?? "Medday Flow"
+      let title = args["title"] as? String ?? "MedDay Flow"
       let body = args["body"] as? String ?? "You have a scheduled task"
       let timeInMillis = (args["time"] as? NSNumber)?.int64Value
         ?? (args["timeInMillis"] as? NSNumber)?.int64Value
         ?? 0
       let payload = args["payload"] as? String ?? ""
 
-      let content = UNMutableNotificationContent()
-      content.title = title
-      content.body = body
-      content.sound = .default
-      content.categoryIdentifier = "DAILY_PLANNER_ALARM"
-      if #available(iOS 15.0, *) {
-        content.interruptionLevel = .timeSensitive
-      }
-      content.userInfo = [
-        "id": NSNumber(value: id),
-        "title": title,
-        "body": body,
-        "payload": payload,
-        "timeInMillis": NSNumber(value: timeInMillis)
-      ]
+      AppDelegate.workerQueue.async {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        content.categoryIdentifier = "DAILY_PLANNER_ALARM"
+        if #available(iOS 15.0, *) {
+          content.interruptionLevel = .timeSensitive
+        }
+        content.userInfo = [
+          "id": NSNumber(value: id),
+          "title": title,
+          "body": body,
+          "payload": payload,
+          "timeInMillis": NSNumber(value: timeInMillis)
+        ]
 
-      let trigger: UNNotificationTrigger?
-      if timeInMillis > 0 {
-        let targetDate = Date(timeIntervalSince1970: Double(timeInMillis) / 1000.0)
-        let timeInterval = targetDate.timeIntervalSinceNow
-        if timeInterval > 1.0 {
-          let calendar = Calendar.current
-          let components = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: targetDate)
-          trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+        let trigger: UNNotificationTrigger?
+        if timeInMillis > 0 {
+          let targetDate = Date(timeIntervalSince1970: Double(timeInMillis) / 1000.0)
+          let timeInterval = targetDate.timeIntervalSinceNow
+          if timeInterval > 1.0 {
+            let calendar = Calendar.current
+            let components = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: targetDate)
+            trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+          } else {
+            trigger = nil
+          }
         } else {
           trigger = nil
         }
-      } else {
-        trigger = nil
+
+        let request = UNNotificationRequest(identifier: "alarm_\(id)", content: content, trigger: trigger)
+        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
       }
 
-      let request = UNNotificationRequest(identifier: "alarm_\(id)", content: content, trigger: trigger)
-
-      UNUserNotificationCenter.current().add(request) { error in
-        DispatchQueue.main.async {
-          if let error = error {
-            result(FlutterError(code: "SCHEDULING_ERROR", message: error.localizedDescription, details: nil))
-          } else {
-            result(true)
-          }
-        }
+      DispatchQueue.main.async {
+        result(true)
       }
 
     case "showNotification", "showNow":
@@ -294,35 +300,32 @@ import Network
 
       let rawId = (args["id"] as? NSNumber)?.intValue ?? 0
       let id = rawId != 0 ? abs(rawId) : Int(Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 100000)) + 1
-      let title = args["title"] as? String ?? "Medday Flow"
+      let title = args["title"] as? String ?? "MedDay Flow"
       let body = args["body"] as? String ?? "Notification"
       let payload = args["payload"] as? String ?? ""
 
-      let content = UNMutableNotificationContent()
-      content.title = title
-      content.body = body
-      content.sound = .default
-      content.categoryIdentifier = "DAILY_PLANNER_ALARM"
-      if #available(iOS 15.0, *) {
-        content.interruptionLevel = .timeSensitive
-      }
-      content.userInfo = [
-        "id": NSNumber(value: id),
-        "title": title,
-        "body": body,
-        "payload": payload
-      ]
-
-      let request = UNNotificationRequest(identifier: "alarm_\(id)", content: content, trigger: nil)
-
-      UNUserNotificationCenter.current().add(request) { error in
-        DispatchQueue.main.async {
-          if let error = error {
-            result(FlutterError(code: "NOTIFICATION_ERROR", message: error.localizedDescription, details: nil))
-          } else {
-            result(true)
-          }
+      AppDelegate.workerQueue.async {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        content.categoryIdentifier = "DAILY_PLANNER_ALARM"
+        if #available(iOS 15.0, *) {
+          content.interruptionLevel = .timeSensitive
         }
+        content.userInfo = [
+          "id": NSNumber(value: id),
+          "title": title,
+          "body": body,
+          "payload": payload
+        ]
+
+        let request = UNNotificationRequest(identifier: "alarm_\(id)", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+      }
+
+      DispatchQueue.main.async {
+        result(true)
       }
 
     case "cancelAlarm", "cancelNativeAlarm":
@@ -336,16 +339,24 @@ import Network
       }
 
       if let id = id {
-        let identifiers = ["alarm_\(id)", "\(id)"]
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: identifiers)
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers)
+        AppDelegate.workerQueue.async {
+          let identifiers = ["alarm_\(id)", "\(id)"]
+          UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: identifiers)
+          UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers)
+        }
       }
-      result(true)
+      DispatchQueue.main.async {
+        result(true)
+      }
 
     case "cancelAllAlarms":
-      UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
-      UNUserNotificationCenter.current().removeAllDeliveredNotifications()
-      result(true)
+      AppDelegate.workerQueue.async {
+        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+      }
+      DispatchQueue.main.async {
+        result(true)
+      }
 
     case "getScheduledAlarms":
       UNUserNotificationCenter.current().getPendingNotificationRequests { requests in
@@ -480,7 +491,7 @@ import Network
     let args = call.arguments as? [String: Any]
 
     switch call.method {
-    case "getAll":
+    case "getAll", "getAllPreferences":
       var dict: [String: Any] = [:]
       let defaultsDict = defaults.dictionaryRepresentation()
       for (key, val) in defaultsDict {
@@ -495,6 +506,14 @@ import Network
         }
       }
       result(dict)
+
+    case "setPreferencesBatch", "setBatch":
+      let batch = (args?["preferences"] as? [String: Any]) ?? args ?? [:]
+      for (key, val) in batch {
+        defaults.set(val, forKey: key)
+      }
+      defaults.synchronize()
+      result(true)
 
     case "getString":
       if let key = args?["key"] as? String {
@@ -766,72 +785,95 @@ import Network
         result(FlutterError(code: "INVALID_ARGS", message: "Arguments must be a Map", details: nil))
         return
       }
-      let defaults = UserDefaults.standard
 
-      // 1. Sync active medication catalog for AppEntity query & Spotlight search
+      // Return immediately on the main thread so Flutter never blocks waiting on Spotlight or UserDefaults
+      DispatchQueue.main.async {
+        result(true)
+      }
+
+      let group = DispatchGroup()
+
+      // 1. Snapshot persistence in UserDefaults on concurrent worker queue
       if let medications = args["medications"] as? [[String: Any]] {
-        defaults.set(medications, forKey: "siri_active_medications")
+        group.enter()
+        AppDelegate.workerQueue.async {
+          UserDefaults.standard.set(medications, forKey: "siri_active_medications")
+          group.leave()
+        }
+
         if #available(iOS 16.0, *) {
-          MedDaySpotlightIndexer.indexMedications(medications)
+          group.enter()
+          AppDelegate.workerQueue.async {
+            MedDaySpotlightIndexer.indexMedications(medications, group: group)
+          }
         }
       }
 
-      // 2. Sync Due Next metadata
-      if let dueNextId = args["dueNextId"] as? String {
-        defaults.set(dueNextId, forKey: "siri_due_next_id")
-      } else {
-        defaults.removeObject(forKey: "siri_due_next_id")
-      }
-      if let dueNextName = args["dueNextName"] as? String {
-        defaults.set(dueNextName, forKey: "siri_due_next_name")
-      } else {
-        defaults.removeObject(forKey: "siri_due_next_name")
-      }
-      if let dueNextDosage = args["dueNextDosage"] as? String {
-        defaults.set(dueNextDosage, forKey: "siri_due_next_dosage")
-      } else {
-        defaults.removeObject(forKey: "siri_due_next_dosage")
-      }
-      if let dueNextTime = args["dueNextTime"] as? String {
-        defaults.set(dueNextTime, forKey: "siri_due_next_time")
-      } else {
-        defaults.removeObject(forKey: "siri_due_next_time")
-      }
-      if let dueNextSafety = args["dueNextSafety"] as? String {
-        defaults.set(dueNextSafety, forKey: "siri_due_next_safety")
-      } else {
-        defaults.removeObject(forKey: "siri_due_next_safety")
-      }
-      if let dueNextColor = args["dueNextColor"] as? String {
-        defaults.set(dueNextColor, forKey: "siri_due_next_color")
-      } else {
-        defaults.removeObject(forKey: "siri_due_next_color")
+      // 2. Due Next & Daily Adherence metadata persistence
+      group.enter()
+      AppDelegate.workerQueue.async {
+        let defaults = UserDefaults.standard
+
+        // Due Next
+        if let dueNextId = args["dueNextId"] as? String {
+          defaults.set(dueNextId, forKey: "siri_due_next_id")
+        } else {
+          defaults.removeObject(forKey: "siri_due_next_id")
+        }
+        if let dueNextName = args["dueNextName"] as? String {
+          defaults.set(dueNextName, forKey: "siri_due_next_name")
+        } else {
+          defaults.removeObject(forKey: "siri_due_next_name")
+        }
+        if let dueNextDosage = args["dueNextDosage"] as? String {
+          defaults.set(dueNextDosage, forKey: "siri_due_next_dosage")
+        } else {
+          defaults.removeObject(forKey: "siri_due_next_dosage")
+        }
+        if let dueNextTime = args["dueNextTime"] as? String {
+          defaults.set(dueNextTime, forKey: "siri_due_next_time")
+        } else {
+          defaults.removeObject(forKey: "siri_due_next_time")
+        }
+        if let dueNextSafety = args["dueNextSafety"] as? String {
+          defaults.set(dueNextSafety, forKey: "siri_due_next_safety")
+        } else {
+          defaults.removeObject(forKey: "siri_due_next_safety")
+        }
+        if let dueNextColor = args["dueNextColor"] as? String {
+          defaults.set(dueNextColor, forKey: "siri_due_next_color")
+        } else {
+          defaults.removeObject(forKey: "siri_due_next_color")
+        }
+
+        // 3. Daily Adherence & Dependent context
+        let remainingCount = args["remainingCount"] as? Int ?? 0
+        defaults.set(remainingCount, forKey: "siri_remaining_count")
+
+        let takenCount = args["takenCount"] as? Int ?? 0
+        defaults.set(takenCount, forKey: "siri_taken_count")
+
+        let totalCount = args["totalCount"] as? Int ?? 0
+        defaults.set(totalCount, forKey: "siri_total_count")
+
+        let adherenceRate = (args["adherenceRate"] as? NSNumber)?.doubleValue ?? 0.0
+        defaults.set(adherenceRate, forKey: "siri_adherence_rate")
+
+        if let depName = args["dependentName"] as? String {
+          defaults.set(depName, forKey: "siri_dependent_name")
+        } else {
+          defaults.removeObject(forKey: "siri_dependent_name")
+        }
+
+        group.leave()
       }
 
-      // 3. Sync Daily Adherence & Dependent context
-      let remainingCount = args["remainingCount"] as? Int ?? 0
-      defaults.set(remainingCount, forKey: "siri_remaining_count")
-
-      let takenCount = args["takenCount"] as? Int ?? 0
-      defaults.set(takenCount, forKey: "siri_taken_count")
-
-      let totalCount = args["totalCount"] as? Int ?? 0
-      defaults.set(totalCount, forKey: "siri_total_count")
-
-      let adherenceRate = (args["adherenceRate"] as? NSNumber)?.doubleValue ?? 0.0
-      defaults.set(adherenceRate, forKey: "siri_adherence_rate")
-
-      if let depName = args["dependentName"] as? String {
-        defaults.set(depName, forKey: "siri_dependent_name")
-      } else {
-        defaults.removeObject(forKey: "siri_dependent_name")
+      // 3. Coordinate completion on concurrent worker pool
+      group.notify(queue: AppDelegate.workerQueue) {
+        if #available(iOS 16.0, *) {
+          MedDayAppShortcuts.updateAppShortcutParameters()
+        }
       }
-
-      if #available(iOS 16.0, *) {
-        MedDayAppShortcuts.updateAppShortcutParameters()
-      }
-
-      result(true)
 
     case "drainPendingSiriActions", "drainPendingSiriLogs":
       let defaults = UserDefaults.standard

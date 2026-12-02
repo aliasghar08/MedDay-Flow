@@ -307,7 +307,8 @@ class NativeSiriService {
     }
   }
 
-  /// Processes drained offline actions (take, skip, addTask) and executes them.
+  /// Processes drained offline actions (take, skip, addTask, completeTask) and executes them.
+  /// Enforces write-once idempotency via [isDoseAlreadyTaken] and [isTaskAlreadyCompleted] guards.
   static Future<int> processDrainedActions({
     required Future<void> Function(
       String medId,
@@ -318,6 +319,8 @@ class NativeSiriService {
     Future<void> Function(String taskTitle, {DateTime? dueDate, bool isRecurring})? onAdvanceTaskAdded,
     Future<void> Function(String? taskId, String? taskTitle)? onTaskCompleted,
     Future<void> Function(String? taskId, String? taskTitle, DateTime? newDate)? onTaskRescheduled,
+    bool Function(String medId)? isDoseAlreadyTaken,
+    bool Function(String? taskId, String? taskTitle)? isTaskAlreadyCompleted,
   }) async {
     final pending = await drainPendingActions();
     if (pending.isEmpty) return 0;
@@ -359,6 +362,10 @@ class NativeSiriService {
           processedCount++;
         }
       } else if (actionType == 'completeTask') {
+        if (isTaskAlreadyCompleted != null &&
+            isTaskAlreadyCompleted(taskId, taskTitle)) {
+          continue; // Write-once guard: task already completed
+        }
         if (onTaskCompleted != null) {
           await onTaskCompleted(taskId, taskTitle);
           processedCount++;
@@ -375,7 +382,13 @@ class NativeSiriService {
         }
       } else {
         if (medId != null && medId.isNotEmpty) {
-          await onDoseAction(medId, actionType, actionTime);
+          final normalizedAction = actionType == 'logDose' ? 'take' : actionType;
+          if (normalizedAction == 'take' &&
+              isDoseAlreadyTaken != null &&
+              isDoseAlreadyTaken(medId)) {
+            continue; // Write-once guard: dose already taken
+          }
+          await onDoseAction(medId, normalizedAction, actionTime);
           processedCount++;
         }
       }

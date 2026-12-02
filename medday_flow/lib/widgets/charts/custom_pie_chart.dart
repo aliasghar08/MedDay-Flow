@@ -118,30 +118,32 @@ class _CustomPieChartState extends State<CustomPieChart>
             : math.min(width, 220.0);
         final size = Size(width, height);
 
-        return GestureDetector(
-          onTapDown: (details) => _handleTap(details.localPosition, size),
-          child: AnimatedBuilder(
-            animation: _animation,
-            builder: (context, child) {
-              return Stack(
-                alignment: Alignment.center,
-                children: [
-                  CustomPaint(
-                    size: size,
-                    painter: _PieChartPainter(
-                      sections: widget.sections,
-                      progress: _animation.value,
-                      centerSpaceRadius: widget.centerSpaceRadius,
-                      sectionsSpace: widget.sectionsSpace,
-                      startDegreeOffset: widget.startDegreeOffset,
-                      touchedIndex: _touchedIndex,
+        return RepaintBoundary(
+          child: GestureDetector(
+            onTapDown: (details) => _handleTap(details.localPosition, size),
+            child: AnimatedBuilder(
+              animation: _animation,
+              builder: (context, child) {
+                return Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    CustomPaint(
+                      size: size,
+                      painter: _PieChartPainter(
+                        sections: widget.sections,
+                        progress: _animation.value,
+                        centerSpaceRadius: widget.centerSpaceRadius,
+                        sectionsSpace: widget.sectionsSpace,
+                        startDegreeOffset: widget.startDegreeOffset,
+                        touchedIndex: _touchedIndex,
+                      ),
                     ),
-                  ),
-                  if (widget.centerWidget != null)
-                    Center(child: widget.centerWidget),
-                ],
-              );
-            },
+                    if (widget.centerWidget != null)
+                      Center(child: widget.centerWidget),
+                  ],
+                );
+              },
+            ),
           ),
         );
       },

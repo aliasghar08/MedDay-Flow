@@ -4,8 +4,28 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:medday_flow/services/native_connectivity_service.dart';
+import 'package:medday_flow/services/native_preferences_service.dart';
 import 'package:medday_flow/services/native_timezone_service.dart';
 import 'native_permission_service.dart';
+
+/// Request model representing a scheduled exact alarm for deterministic diffing.
+class ScheduledAlarmRequest {
+  final int id;
+  final String title;
+  final String body;
+  final DateTime dateTime;
+  final Map<String, dynamic> payload;
+
+  const ScheduledAlarmRequest({
+    required this.id,
+    required this.title,
+    required this.body,
+    required this.dateTime,
+    required this.payload,
+  });
+
+  String toSignature() => '$id|${dateTime.millisecondsSinceEpoch}|$title|$body';
+}
 
 /// NativeAlarmHelper
 /// Custom service layer connecting Flutter to native Android AlarmManager,
@@ -162,6 +182,52 @@ class NativeAlarmHelper {
     } catch (e) {
       debugPrint('❌ Native alarm scheduling failed: $e');
     }
+  }
+
+  static const String prefsKeyLastAlarmSignature = 'medday_last_scheduled_alarm_sig';
+
+  /// Computes a deterministic signature of upcoming alarms for the 48-hour window.
+  static String computeAlarmSignature(List<ScheduledAlarmRequest> alarms) {
+    if (alarms.isEmpty) return 'empty_alarms';
+    final sorted = alarms.map((a) => a.toSignature()).toList()..sort();
+    return sorted.join(';;');
+  }
+
+  /// Checks the deterministic signature of upcoming 48-hour alarms against persistent storage.
+  /// If unchanged, skips invoking platform channels entirely (eliminating redundant IPC calls).
+  static Future<bool> scheduleAlarmsBatchIfChanged({
+    required List<ScheduledAlarmRequest> alarms,
+    bool force = false,
+  }) async {
+    final newSig = computeAlarmSignature(alarms);
+    final prefs = await NativePreferencesService.getInstance();
+    final lastSig = prefs.getString(prefsKeyLastAlarmSignature);
+
+    if (!force && lastSig == newSig) {
+      debugPrint('🔔 NativeAlarmHelper: Alarm payload signature unchanged ($newSig) — skipping reschedule (0 platform calls)');
+      return false;
+    }
+
+    debugPrint('🔔 NativeAlarmHelper: Scheduling ${alarms.length} alarms (signature changed)');
+    for (final alarm in alarms) {
+      await scheduleHybridAlarm(
+        id: alarm.id,
+        title: alarm.title,
+        body: alarm.body,
+        dateTime: alarm.dateTime,
+        payload: alarm.payload,
+      );
+    }
+
+    await prefs.setString(prefsKeyLastAlarmSignature, newSig);
+    return true;
+  }
+
+  /// Clears the cached alarm signature, forcing the next pass to reschedule
+  static Future<void> clearAlarmSignature() async {
+    final prefs = await NativePreferencesService.getInstance();
+    await prefs.remove(prefsKeyLastAlarmSignature);
+    debugPrint('🔔 NativeAlarmHelper: Cleared alarm signature');
   }
 
   static Future<void> _scheduleNativeAlarm({
@@ -404,40 +470,40 @@ class NativeAlarmHelper {
       oemTitle = 'Infinix / Tecno (Transsion) Setup';
       oemGuide = 'To ensure alarms ring when your phone is locked or after reboot:\n\n'
           '1. Tap "Open Auto-Start" below.\n'
-          '2. In Phone Master, turn ON "Auto-start" for Medday Flow.\n'
-          '3. Disable "App Freeze" / Power Save restrictions for Medday Flow.';
+          '2. In Phone Master, turn ON "Auto-start" for MedDay Flow.\n'
+          '3. Disable "App Freeze" / Power Save restrictions for MedDay Flow.';
     } else if (manufacturer.contains('xiaomi') || manufacturer.contains('redmi') || manufacturer.contains('poco')) {
       oemTitle = 'Xiaomi / MIUI / HyperOS Setup';
       oemGuide = 'To ensure alarms ring when your phone is locked or after reboot:\n\n'
-          '1. Tap "Open Auto-Start" below and turn ON "Autostart" for Medday Flow.\n'
+          '1. Tap "Open Auto-Start" below and turn ON "Autostart" for MedDay Flow.\n'
           '2. In App Info -> Battery saver, select "No restrictions".\n'
           '3. Under Other Permissions, allow "Show on Lock screen".';
     } else if (manufacturer.contains('oppo') || manufacturer.contains('realme')) {
       oemTitle = 'Oppo / Realme (ColorOS) Setup';
       oemGuide = 'To ensure alarms ring when your phone is locked or after reboot:\n\n'
           '1. Tap "Open Auto-Start" below.\n'
-          '2. Enable "Auto-launch" for Medday Flow.\n'
+          '2. Enable "Auto-launch" for MedDay Flow.\n'
           '3. Under Battery -> App Battery Management, enable "Allow background activity".';
     } else if (manufacturer.contains('vivo') || manufacturer.contains('iqoo')) {
       oemTitle = 'Vivo / iQOO (FuntouchOS) Setup';
       oemGuide = 'To ensure alarms ring when your phone is locked or after reboot:\n\n'
-          '1. Tap "Open Auto-Start" below and enable Medday Flow.\n'
+          '1. Tap "Open Auto-Start" below and enable MedDay Flow.\n'
           '2. In Settings -> Battery, enable "High background power consumption".';
     } else if (manufacturer.contains('huawei') || manufacturer.contains('honor')) {
       oemTitle = 'Huawei / Honor Setup';
       oemGuide = 'To ensure alarms ring when your phone is locked or after reboot:\n\n'
           '1. Tap "Open Auto-Start" below.\n'
-          '2. Set Medday Flow launch to "Manage manually".\n'
+          '2. Set MedDay Flow launch to "Manage manually".\n'
           '3. Turn ON Auto-launch, Secondary launch, and Run in background.';
     } else if (manufacturer.contains('samsung')) {
       oemTitle = 'Samsung OneUI Setup';
       oemGuide = 'To ensure alarms ring when your phone is locked or after reboot:\n\n'
-          '1. In Settings -> Battery -> Background usage limits, ensure Medday Flow is NOT in "Sleeping apps" or "Deep sleeping apps".\n'
+          '1. In Settings -> Battery -> Background usage limits, ensure MedDay Flow is NOT in "Sleeping apps" or "Deep sleeping apps".\n'
           '2. Tap "Battery Settings" below.';
     } else {
       oemTitle = 'Alarm Reliability Settings';
       oemGuide = 'To ensure notifications & alarms ring reliably even when the app is closed or after restarting:\n\n'
-          '1. Disable battery optimization for Medday Flow.\n'
+          '1. Disable battery optimization for MedDay Flow.\n'
           '2. Ensure exact alarm permissions are granted.';
     }
 

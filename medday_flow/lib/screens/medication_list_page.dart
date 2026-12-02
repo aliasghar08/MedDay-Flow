@@ -12,6 +12,7 @@ import 'package:medday_flow/utils/medication_model/medication_intake.dart';
 import 'package:medday_flow/utils/medication_model/medication_model.dart';
 import 'package:medday_flow/widgets/medication_pill_graphic.dart';
 import 'package:medday_flow/widgets/ad_banner_widget.dart';
+import 'package:medday_flow/widgets/native_ad_card_widget.dart';
 import 'package:medday_flow/widgets/premium_animations.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -115,10 +116,16 @@ class _MedicationListPageState extends State<MedicationListPage>
           unselectedLabelColor: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
           labelStyle: const TextStyle(fontWeight: FontWeight.bold),
           tabs: [
-            const Tab(text: 'Daily Schedule', icon: Icon(Icons.calendar_today_rounded, size: 20)),
+            const Tab(
+              icon: Icon(Icons.calendar_today_rounded, size: 20),
+              child: FittedBox(fit: BoxFit.scaleDown, child: Text('Daily Schedule')),
+            ),
             Tab(
-              text: medProvider.isCurrentProfileReadOnly ? 'Medications' : 'My Medications',
               icon: const Icon(Icons.medication_rounded, size: 20),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(medProvider.isCurrentProfileReadOnly ? 'Medications' : 'My Medications'),
+              ),
             ),
           ],
         ),
@@ -162,6 +169,7 @@ class _MedicationListPageState extends State<MedicationListPage>
       floatingActionButton: medProvider.isCurrentProfileReadOnly
           ? null
           : FloatingActionButton.extended(
+              heroTag: 'meds_add_fab',
               onPressed: () async {
                 await Navigator.push(
                   context,
@@ -327,79 +335,107 @@ class _MedicationListPageState extends State<MedicationListPage>
           await medProvider.loadMedications(authProvider.user!.uid);
         }
       },
-      child: ListView(
-        padding: const EdgeInsets.only(bottom: 90),
-        children: [
-          StaggeredColumn(
-            children: [
-              // 1. Horizontal 7-Day Date Picker (Apple Health Strip)
-              _buildAppleHealthDateStrip(medProvider, isDark),
+      child: CustomScrollView(
+        slivers: [
+          SliverToBoxAdapter(
+            child: StaggeredColumn(
+              children: [
+                // 1. Horizontal 7-Day Date Picker (Apple Health Strip)
+                _buildAppleHealthDateStrip(medProvider, isDark),
 
-              const SizedBox(height: 12),
-
-              // 2. Today's Adherence Summary Card
-              _buildAdherenceCard(medProvider, isDark),
-
-              // 3. Due Now / Action Required Hero Card (Apple Health Priority)
-              if (isToday && dueNow.isNotEmpty) ...[
-                const SizedBox(height: 14),
-                _buildDueNowHeroCard(dueNow, medProvider, isDark),
-              ] else if (isToday && totalDoses > 0) ...[
                 const SizedBox(height: 12),
-                _buildUpNextBanner(medProvider, isDark),
+
+                // 2. Today's Adherence Summary Card
+                _buildAdherenceCard(medProvider, isDark),
+
+                // 3. Due Now / Action Required Hero Card (Apple Health Priority)
+                if (isToday && dueNow.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  _buildDueNowHeroCard(dueNow, medProvider, isDark),
+                ] else if (isToday && totalDoses > 0) ...[
+                  const SizedBox(height: 12),
+                  _buildUpNextBanner(medProvider, isDark),
+                ],
+                const SizedBox(height: 16),
               ],
-            ],
+            ),
           ),
-
-          const SizedBox(height: 16),
-
-          // 4. Time-of-Day Sections
           if (totalDoses == 0)
-            _buildEmptyScheduleCard(medProvider, isDark)
-          else ...[
-            if (timeGroups['Morning']!.isNotEmpty)
-              _buildTimeSection(
-                title: 'Morning',
-                timeRange: '5:00 AM - 12:00 PM',
-                icon: Icons.wb_sunny_outlined,
-                iconColor: Colors.amber.shade700,
-                intakes: timeGroups['Morning']!,
-                medProvider: medProvider,
-                isDark: isDark,
-              ),
-            if (timeGroups['Afternoon']!.isNotEmpty)
-              _buildTimeSection(
-                title: 'Afternoon',
-                timeRange: '12:00 PM - 5:00 PM',
-                icon: Icons.wb_cloudy_outlined,
-                iconColor: Colors.orange.shade700,
-                intakes: timeGroups['Afternoon']!,
-                medProvider: medProvider,
-                isDark: isDark,
-              ),
-            if (timeGroups['Evening']!.isNotEmpty)
-              _buildTimeSection(
-                title: 'Evening',
-                timeRange: '5:00 PM - 9:00 PM',
-                icon: Icons.nights_stay_outlined,
-                iconColor: Colors.indigo.shade400,
-                intakes: timeGroups['Evening']!,
-                medProvider: medProvider,
-                isDark: isDark,
-              ),
-            if (timeGroups['Night']!.isNotEmpty)
-              _buildTimeSection(
-                title: 'Night & Bedtime',
-                timeRange: '9:00 PM - 5:00 AM',
-                icon: Icons.bedtime_outlined,
-                iconColor: Colors.purple.shade400,
-                intakes: timeGroups['Night']!,
-                medProvider: medProvider,
-                isDark: isDark,
-              ),
-          ],
+            SliverToBoxAdapter(
+              child: _buildEmptyScheduleCard(medProvider, isDark),
+            )
+          else
+            _buildVirtualizedTimeSectionsSliver(timeGroups, medProvider, isDark),
+          const SliverToBoxAdapter(
+            child: NativeAdCardWidget(variant: NativeCardVariant.compact),
+          ),
+          const SliverPadding(padding: EdgeInsets.only(bottom: 90)),
         ],
       ),
+    );
+  }
+
+  /// Virtualized SliverList.builder for time-of-day headers and intake cards so off-screen
+  /// rows are never built or laid out when an account has 100+ scheduled doses.
+  Widget _buildVirtualizedTimeSectionsSliver(
+    Map<String, List<MedicationIntake>> timeGroups,
+    MedicationProvider medProvider,
+    bool isDark,
+  ) {
+    final List<Object> rows = [];
+    void appendGroup(String title, String timeRange, IconData icon, Color iconColor, List<MedicationIntake> list) {
+      if (list.isEmpty) return;
+      rows.add((title: title, timeRange: timeRange, icon: icon, iconColor: iconColor));
+      rows.addAll(list);
+    }
+
+    appendGroup('Morning', '5:00 AM - 12:00 PM', Icons.wb_sunny_outlined, Colors.amber.shade700, timeGroups['Morning']!);
+    appendGroup('Afternoon', '12:00 PM - 5:00 PM', Icons.wb_cloudy_outlined, Colors.orange.shade700, timeGroups['Afternoon']!);
+    appendGroup('Evening', '5:00 PM - 9:00 PM', Icons.nights_stay_outlined, Colors.indigo.shade400, timeGroups['Evening']!);
+    appendGroup('Night & Bedtime', '9:00 PM - 5:00 AM', Icons.bedtime_outlined, Colors.purple.shade400, timeGroups['Night']!);
+
+    return SliverList.builder(
+      itemCount: rows.length,
+      itemBuilder: (context, index) {
+        final item = rows[index];
+        if (item is MedicationIntake) {
+          return _buildAppleHealthIntakeCard(item, medProvider, isDark);
+        }
+        final header = item as ({String title, String timeRange, IconData icon, Color iconColor});
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+          child: Row(
+            children: [
+              Icon(header.icon, color: header.iconColor, size: 20),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  header.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.bold,
+                    color: isDark ? Colors.white : Colors.black87,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '• ${header.timeRange}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -443,21 +479,29 @@ class _MedicationListPageState extends State<MedicationListPage>
                 child: const Icon(Icons.access_alarm_rounded, color: Colors.white, size: 16),
               ),
               const SizedBox(width: 8),
-              Text(
-                'Due Now (${dueNow.length})',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: isDark ? Colors.purple.shade200 : Colors.purple.shade900,
+              Expanded(
+                child: Text(
+                  'Due Now (${dueNow.length})',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: isDark ? Colors.purple.shade200 : Colors.purple.shade900,
+                  ),
                 ),
               ),
-              const Spacer(),
-              Text(
-                'Action required',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: isDark ? Colors.purple.shade300 : Colors.purple.shade700,
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  'Action required',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: isDark ? Colors.purple.shade300 : Colors.purple.shade700,
+                  ),
                 ),
               ),
             ],
@@ -651,20 +695,29 @@ class _MedicationListPageState extends State<MedicationListPage>
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  DateFormat('MMMM yyyy').format(medProvider.selectedDate),
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16,
-                    color: isDark ? Colors.white : Colors.black87,
+                Flexible(
+                  child: Text(
+                    DateFormat('MMMM yyyy').format(medProvider.selectedDate),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                      color: isDark ? Colors.white : Colors.black87,
+                    ),
                   ),
                 ),
-                Text(
-                  DateFormat('EEEE, MMM d').format(medProvider.selectedDate),
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                    color: Colors.blueAccent,
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    DateFormat('EEEE, MMM d').format(medProvider.selectedDate),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: Colors.blueAccent,
+                    ),
                   ),
                 ),
               ],
@@ -672,7 +725,7 @@ class _MedicationListPageState extends State<MedicationListPage>
           ),
           const SizedBox(height: 10),
           SizedBox(
-            height: 76,
+            height: 82,
             child: ListView.builder(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -694,6 +747,7 @@ class _MedicationListPageState extends State<MedicationListPage>
                     duration: const Duration(milliseconds: 200),
                     width: 52,
                     margin: const EdgeInsets.symmetric(horizontal: 4),
+                    padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
                     decoration: BoxDecoration(
                       color: isSelected
                           ? Colors.blueAccent
@@ -714,43 +768,46 @@ class _MedicationListPageState extends State<MedicationListPage>
                         width: 1.5,
                       ),
                     ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(
-                          DateFormat('E').format(date).toUpperCase(),
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: isSelected
-                                ? Colors.white
-                                : (isDark
-                                    ? Colors.grey.shade400
-                                    : Colors.grey.shade600),
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          '${date.day}',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                            color: isSelected
-                                ? Colors.white
-                                : (isDark ? Colors.white : Colors.black87),
-                          ),
-                        ),
-                        if (isCurrentToday)
-                          Container(
-                            margin: const EdgeInsets.only(top: 3),
-                            width: 4,
-                            height: 4,
-                            decoration: BoxDecoration(
-                              color: isSelected ? Colors.white : Colors.blueAccent,
-                              shape: BoxShape.circle,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(
+                            DateFormat('E').format(date).toUpperCase(),
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: isSelected
+                                  ? Colors.white
+                                  : (isDark
+                                      ? Colors.grey.shade400
+                                      : Colors.grey.shade600),
                             ),
                           ),
-                      ],
+                          const SizedBox(height: 4),
+                          Text(
+                            '${date.day}',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                              color: isSelected
+                                  ? Colors.white
+                                  : (isDark ? Colors.white : Colors.black87),
+                            ),
+                          ),
+                          if (isCurrentToday)
+                            Container(
+                              margin: const EdgeInsets.only(top: 3),
+                              width: 4,
+                              height: 4,
+                              decoration: BoxDecoration(
+                                color: isSelected ? Colors.white : Colors.blueAccent,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 );
@@ -885,57 +942,6 @@ class _MedicationListPageState extends State<MedicationListPage>
   }
 
   // ----------------------------------------------------
-  // Time-of-Day Group Section
-  // ----------------------------------------------------
-  Widget _buildTimeSection({
-    required String title,
-    required String timeRange,
-    required IconData icon,
-    required Color iconColor,
-    required List<MedicationIntake> intakes,
-    required MedicationProvider medProvider,
-    required bool isDark,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-          child: Row(
-            children: [
-              Icon(icon, color: iconColor, size: 20),
-              const SizedBox(width: 8),
-              Text(
-                title,
-                style: TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.bold,
-                  color: isDark ? Colors.white : Colors.black87,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                '• $timeRange',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
-                ),
-              ),
-            ],
-          ),
-        ),
-        ...intakes.asMap().entries.map(
-          (entry) => StaggeredEntrance(
-            index: entry.key,
-            child: _buildAppleHealthIntakeCard(entry.value, medProvider, isDark),
-          ),
-        ),
-        const SizedBox(height: 8),
-      ],
-    );
-  }
-
-  // ----------------------------------------------------
   // Apple Health Style Intake Card with Quick Actions
   // ----------------------------------------------------
   Widget _buildAppleHealthIntakeCard(
@@ -983,7 +989,7 @@ class _MedicationListPageState extends State<MedicationListPage>
             children: [
               // Medication Pill Graphic with Hero transition
               Hero(
-                tag: 'med_pill_${med.medicationId}',
+                tag: 'med_pill_sched_${intake.intakeId}',
                 child: MedicationPillGraphic(
                   shape: MedicationShape.fromString(med.shape),
                   primaryColor: medColor,
@@ -999,7 +1005,10 @@ class _MedicationListPageState extends State<MedicationListPage>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     // Top row: scheduled time badge + class badge
-                    Row(
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
@@ -1007,48 +1016,48 @@ class _MedicationListPageState extends State<MedicationListPage>
                             color: Colors.blueAccent.withValues(alpha: 0.12),
                             borderRadius: BorderRadius.circular(6),
                           ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(Icons.access_time_rounded, size: 12, color: Colors.blueAccent),
-                              const SizedBox(width: 4),
-                              Text(
-                                timeStr,
-                                style: const TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: Colors.blueAccent,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.access_time_rounded, size: 12, color: Colors.blueAccent),
+                                const SizedBox(width: 4),
+                                Text(
+                                  timeStr,
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: Colors.blueAccent,
+                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
-                        if (med.medicationClass != null && med.medicationClass!.trim().isNotEmpty) ...[
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: (isDark ? Colors.purple.shade900 : Colors.purple.shade50),
-                                borderRadius: BorderRadius.circular(6),
-                                border: Border.all(
-                                  color: Colors.purple.withValues(alpha: 0.3),
-                                  width: 0.8,
-                                ),
+                        if (med.medicationClass != null && med.medicationClass!.trim().isNotEmpty)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: (isDark ? Colors.purple.shade900 : Colors.purple.shade50),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: Colors.purple.withValues(alpha: 0.3),
+                                width: 0.8,
                               ),
-                              child: Text(
-                                med.medicationClass!,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: isDark ? Colors.purple.shade200 : Colors.purple.shade800,
-                                ),
+                            ),
+                            child: Text(
+                              med.medicationClass!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: isDark ? Colors.purple.shade200 : Colors.purple.shade800,
                               ),
                             ),
                           ),
-                        ],
                       ],
                     ),
                     const SizedBox(height: 5),
@@ -1136,12 +1145,16 @@ class _MedicationListPageState extends State<MedicationListPage>
                         children: [
                           const Icon(Icons.link_rounded, size: 12, color: Color(0xFF0284C7)),
                           const SizedBox(width: 3),
-                          Text(
-                            'Linked to: ${intake.schedule.linkedTaskTitle}',
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: Color(0xFF0284C7),
+                          Expanded(
+                            child: Text(
+                              'Linked to: ${intake.schedule.linkedTaskTitle}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xFF0284C7),
+                              ),
                             ),
                           ),
                         ],
@@ -1153,12 +1166,16 @@ class _MedicationListPageState extends State<MedicationListPage>
                         children: [
                           const Icon(Icons.check_circle, size: 13, color: Colors.green),
                           const SizedBox(width: 4),
-                          Text(
-                            'Taken at ${DateFormat('h:mm a').format(intake.actualTime!)}',
-                            style: const TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.green,
+                          Flexible(
+                            child: Text(
+                              'Taken at ${DateFormat('h:mm a').format(intake.actualTime!)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.green,
+                              ),
                             ),
                           ),
                         ],
@@ -1200,6 +1217,7 @@ class _MedicationListPageState extends State<MedicationListPage>
                       medProvider.markIntake(
                         intake: intake,
                         status: IntakeStatus.pending,
+                        allowDowngrade: true,
                       );
                     }
                   },
@@ -1212,6 +1230,7 @@ class _MedicationListPageState extends State<MedicationListPage>
                     medProvider.markIntake(
                       intake: intake,
                       status: IntakeStatus.pending,
+                      allowDowngrade: true,
                     );
                   },
                 )
@@ -1284,27 +1303,27 @@ class _MedicationListPageState extends State<MedicationListPage>
 
   Widget _buildEmptyScheduleCard(MedicationProvider medProvider, bool isDark) {
     return Container(
-      margin: const EdgeInsets.all(24),
-      padding: const EdgeInsets.all(32),
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
         borderRadius: BorderRadius.circular(20),
       ),
       child: Column(
         children: [
-          Icon(Icons.event_available_rounded, size: 64, color: Colors.blueAccent.withValues(alpha: 0.5)),
-          const SizedBox(height: 16),
+          Icon(Icons.event_available_rounded, size: 48, color: Colors.blueAccent.withValues(alpha: 0.5)),
+          const SizedBox(height: 12),
           const Text(
             'No Intakes Scheduled',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           Text(
             'You have no medications scheduled for ${DateFormat('MMMM d, yyyy').format(medProvider.selectedDate)}.',
             textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.grey.shade600, fontSize: 14),
+            style: TextStyle(color: Colors.grey.shade600, fontSize: 13.5),
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 16),
           ElevatedButton.icon(
             onPressed: () async {
               await Navigator.push(
@@ -1510,18 +1529,26 @@ class _MedicationListPageState extends State<MedicationListPage>
                       } else if (value == 'export_pdf') {
                         final auth = context.read<app_auth.AuthProvider>();
                         final userId = auth.user?.uid;
-                        List<MedicationIntake> history = [];
-                        if (userId != null) {
+                        List<MedicationIntake> history = medProvider.historicalIntakes
+                            .where((i) => i.schedule.medication.medicationId == med.medicationId)
+                            .toList();
+                        if (history.isEmpty && userId != null) {
                           try {
-                            final snap = await FirebaseFirestore.instance
+                            final query = FirebaseFirestore.instance
                                 .collection('users')
                                 .doc(userId)
                                 .collection('medications')
                                 .doc(med.medicationId)
                                 .collection('intakes')
                                 .orderBy('scheduledTime', descending: true)
-                                .limit(500)
-                                .get();
+                                .limit(150);
+                            QuerySnapshot<Map<String, dynamic>> snap;
+                            try {
+                              snap = await query.get(const GetOptions(source: Source.cache));
+                              if (snap.docs.isEmpty) snap = await query.get();
+                            } catch (_) {
+                              snap = await query.get();
+                            }
                             history = snap.docs
                                 .map((d) => MedicationIntake.fromMap(d.data(), d.id, schedule))
                                 .toList();

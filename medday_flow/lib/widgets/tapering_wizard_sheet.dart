@@ -439,13 +439,15 @@ class _TaperingWizardSheetState extends State<TaperingWizardSheet> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Row(
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
                                     Text(
                                       'Phase ${step.stepNumber}',
                                       style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                                     ),
-                                    const SizedBox(width: 6),
                                     if (isFirst)
                                       _buildTag('Starts Today', const Color(0xFF3B82F6))
                                     else if (isLast)
@@ -626,6 +628,8 @@ class _TaperingWizardSheetState extends State<TaperingWizardSheet> {
         children: [
           Text(
             label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(fontSize: 10.5, color: Colors.grey.shade600, fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 4),
@@ -633,20 +637,26 @@ class _TaperingWizardSheetState extends State<TaperingWizardSheet> {
             children: [
               IconButton(
                 visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
                 padding: EdgeInsets.zero,
                 iconSize: 18,
                 icon: const Icon(Icons.remove_circle_outline_rounded),
                 onPressed: onDecrement,
               ),
               Expanded(
-                child: Text(
-                  valueText,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    valueText,
+                    maxLines: 1,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                  ),
                 ),
               ),
               IconButton(
                 visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
                 padding: EdgeInsets.zero,
                 iconSize: 18,
                 icon: const Icon(Icons.add_circle_outline_rounded),

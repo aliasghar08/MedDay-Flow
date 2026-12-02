@@ -126,13 +126,17 @@ class _UnifiedInsightsViewState extends State<UnifiedInsightsView>
                       color: _selectedSegment == 0 ? activeColor : Colors.grey,
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      'Medications',
-                      style: TextStyle(
-                        fontWeight: _selectedSegment == 0 ? FontWeight.bold : FontWeight.w600,
-                        color: _selectedSegment == 0
-                            ? (isDark ? Colors.white : const Color(0xFF0F172A))
-                            : Colors.grey,
+                    Flexible(
+                      child: Text(
+                        'Medications',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: _selectedSegment == 0 ? FontWeight.bold : FontWeight.w600,
+                          color: _selectedSegment == 0
+                              ? (isDark ? Colors.white : const Color(0xFF0F172A))
+                              : Colors.grey,
+                        ),
                       ),
                     ),
                   ],
@@ -175,13 +179,17 @@ class _UnifiedInsightsViewState extends State<UnifiedInsightsView>
                       color: _selectedSegment == 1 ? activeColor : Colors.grey,
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      'Tasks & Habits',
-                      style: TextStyle(
-                        fontWeight: _selectedSegment == 1 ? FontWeight.bold : FontWeight.w600,
-                        color: _selectedSegment == 1
-                            ? (isDark ? Colors.white : const Color(0xFF0F172A))
-                            : Colors.grey,
+                    Flexible(
+                      child: Text(
+                        'Tasks & Habits',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: _selectedSegment == 1 ? FontWeight.bold : FontWeight.w600,
+                          color: _selectedSegment == 1
+                              ? (isDark ? Colors.white : const Color(0xFF0F172A))
+                              : Colors.grey,
+                        ),
                       ),
                     ),
                   ],
@@ -229,39 +237,53 @@ class _UnifiedInsightsViewState extends State<UnifiedInsightsView>
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF10B981).withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(10),
+                  Expanded(
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(6),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF10B981).withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Icon(Icons.verified_rounded, color: Color(0xFF10B981), size: 18),
                         ),
-                        child: const Icon(Icons.verified_rounded, color: Color(0xFF10B981), size: 20),
-                      ),
-                      const SizedBox(width: 10),
-                      const Text(
-                        '7-Day Adherence Score',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                      ),
-                    ],
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: profile.profile.name == 'calm'
-                          ? const Color(0xFF10B981).withValues(alpha: 0.15)
-                          : const Color(0xFF2563EB).withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(12),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              '7-Day Adherence Score',
+                              maxLines: 1,
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15.5),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                    child: Text(
-                      '${profile.profile.name[0].toUpperCase()}${profile.profile.name.substring(1)} Mode',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
                         color: profile.profile.name == 'calm'
-                            ? const Color(0xFF10B981)
-                            : const Color(0xFF2563EB),
+                            ? const Color(0xFF10B981).withValues(alpha: 0.15)
+                            : const Color(0xFF2563EB).withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        '${profile.profile.name[0].toUpperCase()}${profile.profile.name.substring(1)} Mode',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          color: profile.profile.name == 'calm'
+                              ? const Color(0xFF10B981)
+                              : const Color(0xFF2563EB),
+                        ),
                       ),
                     ),
                   ),
@@ -280,13 +302,17 @@ class _UnifiedInsightsViewState extends State<UnifiedInsightsView>
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: Text(
-                      '(${profile.takenDoses} of ${profile.totalScheduledDoses} logged)',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        '(${profile.takenDoses} of ${profile.totalScheduledDoses} logged)',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                        ),
                       ),
                     ),
                   ),
@@ -480,9 +506,13 @@ class _UnifiedInsightsViewState extends State<UnifiedInsightsView>
                     child: const Icon(Icons.check_circle_rounded, color: Color(0xFF2563EB), size: 20),
                   ),
                   const SizedBox(width: 10),
-                  const Text(
-                    'Overall Task Completion Rate',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                  const Expanded(
+                    child: Text(
+                      'Overall Task Completion Rate',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                    ),
                   ),
                 ],
               ),
@@ -499,13 +529,17 @@ class _UnifiedInsightsViewState extends State<UnifiedInsightsView>
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: Text(
-                      '(${taskProvider.completedTasksCount} of ${taskProvider.totalTasksCount} finished)',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        '(${taskProvider.completedTasksCount} of ${taskProvider.totalTasksCount} finished)',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                        ),
                       ),
                     ),
                   ),

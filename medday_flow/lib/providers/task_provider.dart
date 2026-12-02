@@ -12,29 +12,171 @@ import 'package:flutter/material.dart';
 class TaskProvider extends ChangeNotifier {
   List<Task> _tasks = [];
   List<Task> _displayTasks = [];
+  final Map<String, Task> _tasksById = {};
+  List<Task> _activeIncompleteTasks = [];
+  List<Task> _recentCompletedTasks = [];
+  final Set<String> _dirtyTaskIds = {};
+  final Set<String> _pendingTaskWriteIds = {};
   bool _isLoading = true;
   bool _isInitialLoading = true;
   Timer? _initialLoadingTimeout;
   String _searchQuery = "";
+  String? _subscribedUserId;
   final ValueNotifier<HabitStackTrigger?> habitStackTrigger = ValueNotifier<HabitStackTrigger?>(null);
+
+  @visibleForTesting
+  int debugFirestoreWriteCount = 0;
+
+  @visibleForTesting
+  int debugHabitStackTriggerCount = 0;
+
+  // Memoized task filtering & counts for O(1) widget builds
+  final Map<TaskFilter, List<Task>> _filteredTasksCache = {};
+  int? _cachedCompletedCount;
+  int? _cachedIncompleteCount;
+  int? _cachedOverdueCount;
+  DateTime? _cacheTimestampDay;
+
+  void _invalidateTaskCache() {
+    _filteredTasksCache.clear();
+    _cachedCompletedCount = null;
+    _cachedIncompleteCount = null;
+    _cachedOverdueCount = null;
+  }
+
+  void _checkDayRolloverCache() {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    if (_cacheTimestampDay != today) {
+      _cacheTimestampDay = today;
+      _invalidateTaskCache();
+    }
+  }
 
   List<Task> get tasks => _tasks;
   List<Task> get displayTasks => _displayTasks;
+  List<Task> get activeIncompleteTasks => List.unmodifiable(_activeIncompleteTasks);
+  List<Task> get recentCompletedTasks => List.unmodifiable(_recentCompletedTasks);
+  Set<String> get dirtyTaskIds => Set.unmodifiable(_dirtyTaskIds);
+  Set<String> get pendingTaskWriteIds => Set.unmodifiable(_pendingTaskWriteIds);
   bool get isLoading => _isLoading;
   bool get isInitialLoading => _isInitialLoading;
   String get searchQuery => _searchQuery;
 
-  // Analytics & Dashboard Summary Getters
+  bool isTaskWriteInFlight(String docId) => _pendingTaskWriteIds.contains(docId);
+
+  void markTaskWriteInFlight(String docId) {
+    if (docId.isNotEmpty) {
+      _pendingTaskWriteIds.add(docId);
+    }
+  }
+
+  void clearTaskWriteInFlight(String docId) {
+    _pendingTaskWriteIds.remove(docId);
+  }
+
+  /// Write-once guard: returns true if marking [docId] as [targetIsCompleted]
+  /// is redundant (already completed in memory or write already in flight) in strict O(1) time.
+  bool shouldSkipTaskCompletion(String docId, bool targetIsCompleted) {
+    if (_pendingTaskWriteIds.contains(docId)) return true;
+    if (!targetIsCompleted) return false;
+
+    final existing = _tasksById[docId];
+    if (existing != null) {
+      return existing.isCompleted || getEffectiveCompletionStatus(existing);
+    }
+    return false;
+  }
+
+  /// Compares two [Task] instances field-by-field to skip redundant Firestore updates.
+  static bool areTaskFieldsEqual(Task a, Task b) {
+    if (a.title.trim() != b.title.trim()) return false;
+    if (a.detail.trim() != b.detail.trim()) return false;
+    if (a.isCompleted != b.isCompleted) return false;
+    if (a.taskType != b.taskType) return false;
+    if (a.date?.millisecondsSinceEpoch != b.date?.millisecondsSinceEpoch) return false;
+    if (a.notificationRecurrence != b.notificationRecurrence) return false;
+    if ((a.notificationRecurrenceTime?['hour']) != (b.notificationRecurrenceTime?['hour']) ||
+        (a.notificationRecurrenceTime?['minute']) != (b.notificationRecurrenceTime?['minute'])) {
+      return false;
+    }
+    final daysA = a.selectedDays ?? const <String, bool>{};
+    final daysB = b.selectedDays ?? const <String, bool>{};
+    if (daysA.length != daysB.length) return false;
+    for (final entry in daysA.entries) {
+      if (daysB[entry.key] != entry.value) return false;
+    }
+    if (a.notificationTimes.length != b.notificationTimes.length) return false;
+    for (int i = 0; i < a.notificationTimes.length; i++) {
+      if (a.notificationTimes[i].millisecondsSinceEpoch !=
+          b.notificationTimes[i].millisecondsSinceEpoch) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void markTaskDirty(String taskId) {
+    if (taskId.isNotEmpty) {
+      _dirtyTaskIds.add(taskId);
+    }
+  }
+
+  void markTasksDirty(Iterable<String> taskIds) {
+    _dirtyTaskIds.addAll(taskIds.where((id) => id.isNotEmpty));
+  }
+
+  void clearDirtyTasks() {
+    _dirtyTaskIds.clear();
+  }
+
+  void _partitionActiveAndCompletedTasks(List<Task> sourceTasks) {
+    final now = DateTime.now();
+    final fourteenDaysAgo = now.subtract(const Duration(days: 14));
+    final List<Task> active = [];
+    final List<Task> completed = [];
+
+    for (final task in sourceTasks) {
+      if (getEffectiveCompletionStatus(task)) {
+        final compDate = task.completedAt ?? task.date ?? task.createdAt;
+        if (!compDate.isBefore(fourteenDaysAgo)) {
+          completed.add(task);
+        }
+      } else {
+        active.add(task);
+      }
+    }
+
+    if (completed.length > 100) {
+      completed.sort((a, b) =>
+          (b.completedAt ?? b.createdAt).compareTo(a.completedAt ?? a.createdAt));
+      _recentCompletedTasks = completed.take(100).toList();
+    } else {
+      _recentCompletedTasks = completed;
+    }
+    _activeIncompleteTasks = active;
+  }
+
+  // Analytics & Dashboard Summary Getters (Memoized)
   int get totalTasksCount => _displayTasks.length;
   
-  int get completedTasksCount =>
-      _displayTasks.where((t) => getEffectiveCompletionStatus(t)).length;
+  int get completedTasksCount {
+    _checkDayRolloverCache();
+    return _cachedCompletedCount ??=
+        _displayTasks.where((t) => getEffectiveCompletionStatus(t)).length;
+  }
 
-  int get incompleteTasksCount =>
-      _displayTasks.where((t) => !getEffectiveCompletionStatus(t) && !isTaskOverdue(t)).length;
+  int get incompleteTasksCount {
+    _checkDayRolloverCache();
+    return _cachedIncompleteCount ??=
+        _displayTasks.where((t) => !getEffectiveCompletionStatus(t) && !isTaskOverdue(t)).length;
+  }
 
-  int get overdueTasksCount =>
-      _displayTasks.where((t) => !getEffectiveCompletionStatus(t) && isTaskOverdue(t)).length;
+  int get overdueTasksCount {
+    _checkDayRolloverCache();
+    return _cachedOverdueCount ??=
+        _displayTasks.where((t) => !getEffectiveCompletionStatus(t) && isTaskOverdue(t)).length;
+  }
 
   double get completionRate {
     if (_displayTasks.isEmpty) return 0.0;
@@ -45,6 +187,7 @@ class TaskProvider extends ChangeNotifier {
     final trimmed = query.trim().toLowerCase();
     if (_searchQuery != trimmed) {
       _searchQuery = trimmed;
+      _filteredTasksCache.clear();
       notifyListeners();
     }
   }
@@ -52,6 +195,7 @@ class TaskProvider extends ChangeNotifier {
   void clearSearch() {
     if (_searchQuery.isNotEmpty) {
       _searchQuery = "";
+      _filteredTasksCache.clear();
       notifyListeners();
     }
   }
@@ -213,7 +357,11 @@ class TaskProvider extends ChangeNotifier {
   }
 
   List<Task> getFilteredTasks(TaskFilter filter) {
-    return _displayTasks.where((task) {
+    _checkDayRolloverCache();
+    final cached = _filteredTasksCache[filter];
+    if (cached != null) return cached;
+
+    final computed = _displayTasks.where((task) {
       final effectiveCompleted = getEffectiveCompletionStatus(task);
 
       final matchesFilter = switch (filter) {
@@ -230,6 +378,9 @@ class TaskProvider extends ChangeNotifier {
       return task.title.toLowerCase().contains(_searchQuery) ||
           task.detail.toLowerCase().contains(_searchQuery);
     }).toList();
+
+    _filteredTasksCache[filter] = computed;
+    return computed;
   }
 
   int getTaskCount(TaskFilter filter) {
@@ -247,17 +398,61 @@ class TaskProvider extends ChangeNotifier {
   }
 
   StreamSubscription<QuerySnapshot>? _taskSubscription;
+  StreamSubscription<QuerySnapshot>? _recentCompletedSubscription;
+  List<Task> _latestIncompleteStreamTasks = [];
+  List<Task> _latestCompletedStreamTasks = [];
+
+  /// Maximum active/recent tasks hydrated on startup to keep cold-start LevelDB reads fast.
+  static const int maxActiveTasksQueryLimit = 250;
+  static const int maxRecentCompletedLimit = 50;
+
+  void _rebuildCombinedTaskLists() {
+    final Map<String, Task> merged = {};
+    for (final t in _latestIncompleteStreamTasks) {
+      if (t.docId != null) merged[t.docId!] = t;
+    }
+    for (final t in _latestCompletedStreamTasks) {
+      if (t.docId != null && !merged.containsKey(t.docId!)) {
+        merged[t.docId!] = t;
+      }
+    }
+    final combined = merged.values.toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+
+    _tasks = combined;
+    _displayTasks = List<Task>.from(combined);
+    _tasksById
+      ..clear()
+      ..addEntries(
+        _displayTasks
+            .where((t) => t.docId != null && t.docId!.isNotEmpty)
+            .map((t) => MapEntry(t.docId!, t)),
+      );
+    _partitionActiveAndCompletedTasks(_displayTasks);
+    _invalidateTaskCache();
+    _isLoading = false;
+    _isInitialLoading = false;
+    notifyListeners();
+  }
 
   Future<void> fetchTasks(User user, {bool showLoading = false}) async {
+    if (!showLoading &&
+        _subscribedUserId == user.uid &&
+        _taskSubscription != null &&
+        !_isInitialLoading) {
+      return;
+    }
+    _subscribedUserId = user.uid;
+
     if (showLoading || _tasks.isEmpty) {
       _isLoading = true;
       notifyListeners();
     }
 
     _initialLoadingTimeout?.cancel();
-    _initialLoadingTimeout = Timer(const Duration(seconds: 3), () {
+    _initialLoadingTimeout = Timer(const Duration(milliseconds: 1200), () {
       if (_isInitialLoading) {
-        debugPrint("TaskProvider: Initial hydration safety timeout reached (3s fallback)");
+        debugPrint("TaskProvider: Initial hydration safety timeout reached (1200ms fallback)");
         _isInitialLoading = false;
         _isLoading = false;
         notifyListeners();
@@ -265,12 +460,17 @@ class TaskProvider extends ChangeNotifier {
     });
 
     _taskSubscription?.cancel();
-    
-    _taskSubscription = FirebaseFirestore.instance
+    _recentCompletedSubscription?.cancel();
+
+    final tasksRef = FirebaseFirestore.instance
         .collection('users')
         .doc(user.uid)
-        .collection('tasks')
-        .orderBy('createdAt', descending: true)
+        .collection('tasks');
+
+    // 1. Primary stream: active/incomplete tasks (single-field filter, no composite index needed; sorted in Dart)
+    _taskSubscription = tasksRef
+        .where('isCompleted', isEqualTo: false)
+        .limit(maxActiveTasksQueryLimit)
         .snapshots()
         .listen((snapshot) async {
       _initialLoadingTimeout?.cancel();
@@ -280,20 +480,38 @@ class TaskProvider extends ChangeNotifier {
           .map((doc) => Task.fromMap(doc.data(), docId: doc.id))
           .toList();
 
-      final updatedTasks = await _updateTasksCompletionStatus(tasks, user, snapshot.metadata.isFromCache);
-      
-      _tasks = tasks;
-      _displayTasks = updatedTasks;
-      _isLoading = false;
-      _isInitialLoading = false;
-      notifyListeners();
+      _latestIncompleteStreamTasks = await _updateTasksCompletionStatus(
+        tasks,
+        user,
+        snapshot.metadata.isFromCache,
+      );
+      _rebuildCombinedTaskLists();
     }, onError: (error) {
-      debugPrint("Error listening to tasks: $error");
+      debugPrint("Error listening to active tasks: $error");
       _initialLoadingTimeout?.cancel();
       _initialLoadingTimeout = null;
       _isLoading = false;
       _isInitialLoading = false;
       notifyListeners();
+    });
+
+    // 2. Bounded recent-completed stream (.limit(50)) without composite index requirement
+    _recentCompletedSubscription = tasksRef
+        .where('isCompleted', isEqualTo: true)
+        .limit(maxRecentCompletedLimit)
+        .snapshots()
+        .listen((snapshot) async {
+      final completed = snapshot.docs
+          .map((doc) => Task.fromMap(doc.data(), docId: doc.id))
+          .toList();
+      _latestCompletedStreamTasks = await _updateTasksCompletionStatus(
+        completed,
+        user,
+        snapshot.metadata.isFromCache,
+      );
+      _rebuildCombinedTaskLists();
+    }, onError: (error) {
+      debugPrint("Error listening to recent completed tasks: $error");
     });
   }
 
@@ -301,6 +519,7 @@ class TaskProvider extends ChangeNotifier {
   void dispose() {
     _initialLoadingTimeout?.cancel();
     _taskSubscription?.cancel();
+    _recentCompletedSubscription?.cancel();
     habitStackTrigger.dispose();
     super.dispose();
   }
@@ -313,7 +532,7 @@ class TaskProvider extends ChangeNotifier {
     final now = DateTime.now();
     final todayLogical = MedicationIntake.getLogicalDate(now);
 
-    for (final schedule in medicationProvider.schedules) {
+    for (final schedule in medicationProvider.activeSchedules) {
       if (!schedule.isHabitStacked) continue;
 
       final matchesTask = (schedule.linkedTaskId != null && schedule.linkedTaskId == task.docId) ||
@@ -333,6 +552,7 @@ class TaskProvider extends ChangeNotifier {
 
         if (liveIntake.status != IntakeStatus.taken &&
             liveIntake.status != IntakeStatus.skipped) {
+          debugHabitStackTriggerCount++;
           habitStackTrigger.value = HabitStackTrigger(
             taskId: task.docId ?? '',
             taskTitle: task.title,
@@ -346,14 +566,65 @@ class TaskProvider extends ChangeNotifier {
     }
   }
 
-  // Optimistic UI state updater
-  void updateTaskOptimistically(String docId, bool isCompleted, DateTime? completedAt) {
+  // Optimistic UI state updaters
+  void insertTaskOptimistically(Task newTask) {
+    _tasks.removeWhere((t) => t.docId == newTask.docId);
+    _displayTasks.removeWhere((t) => t.docId == newTask.docId);
+    _tasks.insert(0, newTask);
+    _displayTasks.insert(0, newTask);
+    if (newTask.docId != null && newTask.docId!.isNotEmpty) {
+      _tasksById[newTask.docId!] = newTask;
+      markTaskDirty(newTask.docId!);
+    }
+    _partitionActiveAndCompletedTasks(_displayTasks);
+    _invalidateTaskCache();
+    notifyListeners();
+  }
+
+  void replaceTaskOptimistically(Task updatedTask) {
+    final docId = updatedTask.docId;
+    if (docId != null && _tasksById.containsKey(docId)) {
+      if (areTaskFieldsEqual(_tasksById[docId]!, updatedTask)) {
+        return; // Unchanged task: skip dirty marking & UI rebuild in O(1)
+      }
+      _tasksById[docId] = updatedTask;
+    }
     final index = _displayTasks.indexWhere((t) => t.docId == docId);
     if (index != -1) {
-      _displayTasks[index] = _displayTasks[index].copyWith(
+      _displayTasks[index] = updatedTask;
+    }
+    final taskIndex = _tasks.indexWhere((t) => t.docId == docId);
+    if (taskIndex != -1) {
+      _tasks[taskIndex] = updatedTask;
+    }
+    if (docId != null && docId.isNotEmpty) {
+      markTaskDirty(docId);
+    }
+    _partitionActiveAndCompletedTasks(_displayTasks);
+    _invalidateTaskCache();
+    notifyListeners();
+  }
+
+  void updateTaskOptimistically(String docId, bool isCompleted, DateTime? completedAt) {
+    if (isCompleted && shouldSkipTaskCompletion(docId, true)) {
+      return; // Write-once guard: already completed or in flight
+    }
+
+    final existingById = _tasksById[docId];
+    if (existingById != null &&
+        existingById.isCompleted == isCompleted &&
+        existingById.completedAt == completedAt) {
+      return;
+    }
+
+    final index = _displayTasks.indexWhere((t) => t.docId == docId);
+    if (index != -1) {
+      final updated = _displayTasks[index].copyWith(
         isCompleted: isCompleted,
         completedAt: completedAt,
       );
+      _displayTasks[index] = updated;
+      _tasksById[docId] = updated;
     }
     final taskIndex = _tasks.indexWhere((t) => t.docId == docId);
     if (taskIndex != -1) {
@@ -362,16 +633,25 @@ class TaskProvider extends ChangeNotifier {
         completedAt: completedAt,
       );
     }
+    markTaskDirty(docId);
+    _partitionActiveAndCompletedTasks(_displayTasks);
+    _invalidateTaskCache();
     notifyListeners();
   }
 
   void deleteTaskOptimistically(String docId) {
     _displayTasks.removeWhere((t) => t.docId == docId);
     _tasks.removeWhere((t) => t.docId == docId);
+    _tasksById.remove(docId);
+    markTaskDirty(docId);
+    _partitionActiveAndCompletedTasks(_displayTasks);
+    _invalidateTaskCache();
     notifyListeners();
   }
 
-  /// Creates a new task and persists it to Firestore (or local state in test/offline mode)
+  static int _localTaskCounter = 0;
+
+  /// Creates a new task optimistically (<1ms UI response) and persists it to Firestore in the background
   Future<Task?> addTask({
     required String title,
     String detail = '',
@@ -405,46 +685,54 @@ class TaskProvider extends ChangeNotifier {
 
     if (user != null) {
       try {
-        final docRef = await FirebaseFirestore.instance
+        final docRef = FirebaseFirestore.instance
             .collection('users')
             .doc(user.uid)
             .collection('tasks')
-            .add(taskMap);
+            .doc();
 
         final newTask = Task(
           docId: docRef.id,
           title: title.trim(),
           detail: detail,
           date: dueDate,
+          createdAt: now,
           isCompleted: false,
           taskType: taskType,
           notificationRecurrence: notificationRecurrence,
           notificationRecurrenceTime: notificationRecurrenceTime,
         );
 
-        _tasks.insert(0, newTask);
-        _displayTasks.insert(0, newTask);
-        notifyListeners();
+        // 1. Optimistic in-memory insertion (<1ms)
+        insertTaskOptimistically(newTask);
+
+        // 2. Non-blocking Firestore persistence in background
+        debugFirestoreWriteCount++;
+        unawaited(
+          docRef.set(taskMap).catchError((Object e) {
+            debugPrint('Error writing task to Firestore: $e');
+            deleteTaskOptimistically(docRef.id);
+          }),
+        );
         return newTask;
       } catch (e) {
-        debugPrint('Error writing task to Firestore: $e');
+        debugPrint('Error preparing Firestore task ref: $e');
       }
     }
 
     // Local/Offline/Test fallback
     final localTask = Task(
-      docId: 'local_${DateTime.now().millisecondsSinceEpoch}',
+      docId: 'local_${DateTime.now().millisecondsSinceEpoch}_${_localTaskCounter++}',
       title: title.trim(),
       detail: detail,
       date: dueDate,
+      createdAt: now,
       isCompleted: false,
       taskType: taskType,
       notificationRecurrence: notificationRecurrence,
       notificationRecurrenceTime: notificationRecurrenceTime,
     );
-    _tasks.insert(0, localTask);
-    _displayTasks.insert(0, localTask);
-    notifyListeners();
+    insertTaskOptimistically(localTask);
     return localTask;
   }
 
@@ -461,9 +749,19 @@ class TaskProvider extends ChangeNotifier {
   void clearTasks() {
     _initialLoadingTimeout?.cancel();
     _initialLoadingTimeout = null;
+    _taskSubscription?.cancel();
+    _taskSubscription = null;
+    _recentCompletedSubscription?.cancel();
+    _recentCompletedSubscription = null;
+    _latestIncompleteStreamTasks = [];
+    _latestCompletedStreamTasks = [];
+    _subscribedUserId = null;
     habitStackTrigger.value = null;
     _tasks.clear();
     _displayTasks.clear();
+    _tasksById.clear();
+    _pendingTaskWriteIds.clear();
+    _invalidateTaskCache();
     _isLoading = false;
     _isInitialLoading = true;
     notifyListeners();

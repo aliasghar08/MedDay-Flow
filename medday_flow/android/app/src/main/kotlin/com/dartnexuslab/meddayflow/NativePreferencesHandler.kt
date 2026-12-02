@@ -22,7 +22,7 @@ class NativePreferencesHandler(private val context: Context) {
     fun handleMethodCall(call: MethodCall, result: MethodChannel.Result) {
         try {
             when (call.method) {
-                "getAll" -> {
+                "getAll", "getAllPreferences" -> {
                     val all = sharedPreferences.all
                     val resultMap = mutableMapOf<String, Any?>()
 
@@ -45,6 +45,28 @@ class NativePreferencesHandler(private val context: Context) {
                         }
                     }
                     result.success(resultMap)
+                }
+
+                "setPreferencesBatch", "setBatch" -> {
+                    val batch = call.argument<Map<String, Any?>>("preferences") ?: (call.arguments as? Map<String, Any?>)
+                    if (batch != null) {
+                        val editor = sharedPreferences.edit()
+                        for ((key, value) in batch) {
+                            when (value) {
+                                is Boolean -> editor.putBoolean(key, value)
+                                is Number -> editor.putLong(key, value.toLong())
+                                is String -> editor.putString(key, value)
+                                is List<*> -> {
+                                    val jsonArray = JSONArray(value)
+                                    editor.putString(key, LIST_PREFIX + jsonArray.toString())
+                                }
+                            }
+                        }
+                        val success = editor.commit()
+                        result.success(success)
+                    } else {
+                        result.error("INVALID_ARGS", "Batch map must not be null", null)
+                    }
                 }
 
                 "setString" -> {

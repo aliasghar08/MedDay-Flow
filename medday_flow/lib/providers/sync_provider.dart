@@ -22,6 +22,12 @@ class SyncProvider extends ChangeNotifier {
   bool _isSyncingAll = false;
   String? _googleAccessToken;
 
+  // Dirty tasks tracking & debounced sync
+  final Set<String> _dirtyTaskIds = {};
+  Timer? _startupSyncTimer;
+  Timer? _debounceSaveSyncTimer;
+  bool _hasRunStartupSync = false;
+
   // Connectivity re-sync
   StreamSubscription<CustomConnectivityResult>? _connectivitySubscription;
   bool _reconnectSyncPending = false;
@@ -35,6 +41,93 @@ class SyncProvider extends ChangeNotifier {
   // Getters
   SyncConfig get config => _config;
   List<SyncLogEntry> get logs => _logs;
+  Set<String> get dirtyTaskIds => Set.unmodifiable(_dirtyTaskIds);
+  bool get hasPendingDirtySync => _dirtyTaskIds.isNotEmpty;
+
+  void markTaskDirty(String taskId) {
+    if (taskId.isNotEmpty) {
+      _dirtyTaskIds.add(taskId);
+    }
+  }
+
+  void markTasksDirty(Iterable<String> taskIds) {
+    _dirtyTaskIds.addAll(taskIds.where((id) => id.isNotEmpty));
+  }
+
+  void clearDirtyTasks() {
+    _dirtyTaskIds.clear();
+  }
+
+  /// Defers automatic startup Google Calendar / Google Tasks sync by 3500ms after initial
+  /// UI hydration completes, ensuring network and OAuth refreshes never contend with cold launch.
+  void scheduleStartupSync({
+    required List<Task> tasks,
+    required List<MedicationIntake> intakes,
+    Duration delay = const Duration(milliseconds: 3500),
+  }) {
+    if (_hasRunStartupSync) return;
+    _startupSyncTimer?.cancel();
+    _startupSyncTimer = Timer(delay, () async {
+      _hasRunStartupSync = true;
+      if (_config.googleCalendarEnabled ||
+          _config.googleTasksEnabled ||
+          _config.healthSyncEnabled) {
+        debugPrint('SyncProvider: Running deferred startup sync (3500ms post-hydration)');
+        await syncAll(tasks: tasks, intakes: intakes);
+      }
+    });
+  }
+
+  /// Debounces save-triggered background syncs by 2500ms, syncing ONLY modified/created task IDs
+  /// instead of scanning and diffing the entire task collection on every save.
+  void queueDirtyTasksSync({
+    required List<Task> allTasks,
+    required Set<String> dirtyTaskIds,
+    Duration debounceDuration = const Duration(milliseconds: 2500),
+  }) {
+    _dirtyTaskIds.addAll(dirtyTaskIds.where((id) => id.isNotEmpty));
+    if (_dirtyTaskIds.isEmpty) return;
+
+    _debounceSaveSyncTimer?.cancel();
+    _debounceSaveSyncTimer = Timer(debounceDuration, () async {
+      await syncDirtyTasks(allTasks: allTasks);
+    });
+  }
+
+  /// Syncs only the queued dirty tasks to Google Calendar and Google Tasks.
+  Future<void> syncDirtyTasks({required List<Task> allTasks}) async {
+    if (_dirtyTaskIds.isEmpty) return;
+    final idsToSync = Set<String>.from(_dirtyTaskIds);
+    final targetTasks = allTasks.where((t) => idsToSync.contains(t.docId)).toList();
+
+    if (targetTasks.isEmpty) {
+      _dirtyTaskIds.removeAll(idsToSync);
+      return;
+    }
+
+    try {
+      if (_config.googleCalendarEnabled) {
+        await _syncManager.syncGoogleCalendar(
+          targetTasks,
+          accessToken: _googleAccessToken,
+          onTokenRefresh: _refreshGoogleToken,
+        );
+      }
+      if (_config.googleTasksEnabled) {
+        await _syncManager.syncGoogleTasks(
+          targetTasks,
+          accessToken: _googleAccessToken,
+          onTokenRefresh: _refreshGoogleToken,
+        );
+      }
+      _dirtyTaskIds.removeAll(idsToSync);
+      _config = await _syncManager.loadConfig();
+      _logs = await _syncManager.loadLogs();
+      notifyListeners();
+    } catch (e) {
+      debugPrint('SyncProvider: Error syncing dirty tasks: $e');
+    }
+  }
 
   SyncStatus get calendarStatus => _calendarStatus;
   SyncStatus get tasksStatus => _tasksStatus;
@@ -59,11 +152,13 @@ class SyncProvider extends ChangeNotifier {
 
     // Auto-detect currently signed in Firebase / Google user email if not set
     if (_config.googleAccountEmail == null) {
-      final user = FirebaseAuth.instance.currentUser;
-      if (user != null && user.email != null) {
-        _config = _config.copyWith(googleAccountEmail: user.email);
-        await _syncManager.saveConfig(_config);
-      }
+      try {
+        final user = FirebaseAuth.instance.currentUser;
+        if (user != null && user.email != null) {
+          _config = _config.copyWith(googleAccountEmail: user.email);
+          await _syncManager.saveConfig(_config);
+        }
+      } catch (_) {}
     }
 
     // Check health permissions
@@ -377,6 +472,8 @@ class SyncProvider extends ChangeNotifier {
   @override
   void dispose() {
     _connectivitySubscription?.cancel();
+    _startupSyncTimer?.cancel();
+    _debounceSaveSyncTimer?.cancel();
     super.dispose();
   }
 }

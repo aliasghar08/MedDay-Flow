@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math';
 import 'package:medday_flow/services/native_google_sign_in.dart';
 import 'package:medday_flow/utils/catalog.dart';
@@ -40,7 +41,7 @@ class SyncResult {
   }
 }
 
-/// Service handling Google Calendar API v3 synchronization for Medday Flow tasks.
+/// Service handling Google Calendar API v3 synchronization for MedDay Flow tasks.
 ///
 /// Includes:
 /// - Exponential backoff with jitter for HTTP 429 (Too Many Requests) & 503 responses.
@@ -57,6 +58,10 @@ class GoogleCalendarSyncService {
   /// Maximum operations allowed in a single Google Calendar batch request.
   static const int maxBatchSize = 50;
 
+  static http.Client? _sharedClient;
+  /// Shared persistent http.Client instance to reuse TCP/TLS sockets across sync passes
+  static http.Client get sharedClient => _sharedClient ??= http.Client();
+
   final http.Client _httpClient;
   final TokenRefreshCallback? _onTokenRefresh;
   final int maxRetries;
@@ -68,7 +73,7 @@ class GoogleCalendarSyncService {
     TokenRefreshCallback? onTokenRefresh,
     this.maxRetries = 4,
     this.baseBackoffDelay = const Duration(milliseconds: 500),
-  })  : _httpClient = httpClient ?? http.Client(),
+  })  : _httpClient = httpClient ?? sharedClient,
         _onTokenRefresh = onTokenRefresh;
 
   /// Executes an HTTP request with:
@@ -139,7 +144,7 @@ class GoogleCalendarSyncService {
     return Duration(milliseconds: exponentialMs + jitterMs);
   }
 
-  /// Converts a Medday Flow [Task] to a Google Calendar Event JSON payload
+  /// Converts a MedDay Flow [Task] to a Google Calendar Event JSON payload
   Map<String, dynamic> taskToCalendarEvent(Task task) {
     final taskDate = task.date ?? task.createdAt;
 
@@ -160,7 +165,7 @@ class GoogleCalendarSyncService {
 
     final payload = <String, dynamic>{
       'summary': task.title,
-      'description': '${task.detail}\n\n[Synced from Medday Flow]',
+      'description': '${task.detail}\n\n[Synced from MedDay Flow]',
       'start': {
         'dateTime': startTime.toUtc().toIso8601String(),
         'timeZone': 'UTC',
@@ -258,7 +263,12 @@ class GoogleCalendarSyncService {
           min(offset + maxBatchSize, tasks.length),
         );
         const boundary = 'batch_medday_calendar';
-        final batchBody = buildBatchPayload(chunk, boundary: boundary);
+        final String batchBody;
+        if (chunk.length >= 10) {
+          batchBody = await Isolate.run(() => buildBatchPayload(chunk, boundary: boundary));
+        } else {
+          batchBody = buildBatchPayload(chunk, boundary: boundary);
+        }
 
         try {
           final response = await _sendWithRetry(

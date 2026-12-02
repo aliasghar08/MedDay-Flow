@@ -66,7 +66,10 @@ class DrugSafetyCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Tooltip(
                             message: "Checks for duplicate drug classes and food/timing spacing rules",
@@ -87,11 +90,12 @@ class DrugSafetyCard extends StatelessWidget {
                               ),
                             ),
                           ),
-                          const SizedBox(width: 8),
                           Text(
                             alerts.length > 1
                                 ? '${alerts.length} Safety Insights'
                                 : 'Regimen Guard',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,

@@ -1,3 +1,4 @@
+import 'dart:isolate';
 import 'package:medday_flow/models/drug_interaction_model.dart';
 import 'package:medday_flow/services/medication_ml_classifier_service.dart';
 import 'package:medday_flow/utils/medication_model/medication_model.dart';
@@ -637,4 +638,36 @@ class DrugInteractionService {
         lower.contains('hydrocortisone') ||
         lower.contains('methylprednisolone');
   }
+
+  /// Evaluates drug-drug interactions, duplicate therapies, food rules, and ML classification
+  /// in a separate background Dart isolate via Isolate.run().
+  static Future<List<DrugInteractionAlert>> evaluateRegimenInIsolate({
+    required Medication candidate,
+    required List<Medication> activeMedications,
+  }) async {
+    final payload = DrugInteractionPayload(
+      candidate: candidate,
+      activeMedications: List.unmodifiable(activeMedications),
+    );
+    return await Isolate.run(() => evaluateRegimenInWorker(payload));
+  }
+}
+
+/// Serializable payload container for evaluating drug regimens across Dart isolate boundaries.
+class DrugInteractionPayload {
+  final Medication candidate;
+  final List<Medication> activeMedications;
+
+  const DrugInteractionPayload({
+    required this.candidate,
+    required this.activeMedications,
+  });
+}
+
+/// Top-level pure-Dart worker function for DrugInteractionService.
+List<DrugInteractionAlert> evaluateRegimenInWorker(DrugInteractionPayload payload) {
+  return DrugInteractionService.evaluate(
+    candidate: payload.candidate,
+    activeMedications: payload.activeMedications,
+  );
 }

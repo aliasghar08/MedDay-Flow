@@ -37,7 +37,12 @@ class NativePreferencesService {
       final Map<String, Object?> cache = {};
       if (!enableTestMode) {
         try {
-          final dynamic allValues = await _channel.invokeMethod('getAll');
+          dynamic allValues;
+          try {
+            allValues = await _channel.invokeMethod('getAllPreferences');
+          } catch (_) {
+            allValues = await _channel.invokeMethod('getAll');
+          }
           if (allValues is Map) {
             allValues.forEach((key, value) {
               if (key is String && value != null) {
@@ -54,10 +59,21 @@ class NativePreferencesService {
     return _instance!;
   }
 
-  /// Reloads preference cache from disk
+  /// Returns all stored persistent preference keys and values as a single map.
+  static Future<Map<String, Object?>> getAllPreferences() async {
+    final instance = await getInstance();
+    return Map<String, Object?>.unmodifiable(instance._preferenceCache);
+  }
+
+  /// Reloads preference cache from disk in a single batch IPC call
   Future<void> reload() async {
     try {
-      final dynamic allValues = await _channel.invokeMethod('getAll');
+      dynamic allValues;
+      try {
+        allValues = await _channel.invokeMethod('getAllPreferences');
+      } catch (_) {
+        allValues = await _channel.invokeMethod('getAll');
+      }
       _preferenceCache.clear();
       if (allValues is Map) {
         allValues.forEach((key, value) {
@@ -199,6 +215,23 @@ class NativePreferencesService {
       return success ?? true;
     } catch (e) {
       debugPrint('NativePreferencesService setStringList error: $e');
+      return false;
+    }
+  }
+
+  /// Saves multiple key-value preferences in a single native platform-channel IPC round trip.
+  Future<bool> setPreferencesBatch(Map<String, dynamic> preferences) async {
+    preferences.forEach((k, v) {
+      _preferenceCache[k] = v;
+    });
+    if (enableTestMode) return true;
+    try {
+      final bool? success = await _channel.invokeMethod<bool>('setPreferencesBatch', {
+        'preferences': preferences,
+      });
+      return success ?? true;
+    } catch (e) {
+      debugPrint('NativePreferencesService setPreferencesBatch error: $e');
       return false;
     }
   }

@@ -2,6 +2,7 @@ import 'package:medday_flow/providers/auth_provider.dart' as app_auth;
 import 'package:medday_flow/providers/theme_provider.dart';
 import 'package:medday_flow/providers/medication_provider.dart';
 import 'package:medday_flow/providers/task_provider.dart';
+import 'package:medday_flow/providers/sync_provider.dart';
 import 'package:medday_flow/services/personalization_service.dart';
 import 'package:medday_flow/utils/alarm_helper.dart';
 import 'package:medday_flow/utils/native_permission_service.dart';
@@ -539,6 +540,141 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  void _showOptimizeStorageDialog(BuildContext context, MedicationProvider medProvider) {
+    bool purgeOrphaned = true;
+    bool isOptimizing = false;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final isDark = Theme.of(context).brightness == Brightness.dark;
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            title: const Row(
+              children: [
+                Icon(Icons.cleaning_services_rounded, color: Color(0xFF0EA5E9)),
+                SizedBox(width: 10),
+                Text('Optimize Account Cache', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              ],
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Compacts memory indexes, clears redundant notification signatures, and removes stale cache so your account operates at constant sub-second speed.',
+                  style: TextStyle(fontSize: 13.5, height: 1.4),
+                ),
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: isDark ? Colors.white.withValues(alpha: 0.05) : Colors.grey.shade100,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: const Text(
+                      'Purge orphaned test logs (>30 days old)',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: const Text(
+                      'Removes historical intake entries from deleted medications.',
+                      style: TextStyle(fontSize: 11.5),
+                    ),
+                    value: purgeOrphaned,
+                    onChanged: isOptimizing
+                        ? null
+                        : (val) {
+                            setDialogState(() {
+                              purgeOrphaned = val ?? true;
+                            });
+                          },
+                  ),
+                ),
+                if (isOptimizing) ...[
+                  const SizedBox(height: 16),
+                  const Center(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2.2),
+                        ),
+                        SizedBox(width: 12),
+                        Text('Optimizing cache & storage...', style: TextStyle(fontSize: 13)),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: isOptimizing ? null : () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF0EA5E9),
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                onPressed: isOptimizing
+                    ? null
+                    : () async {
+                        setDialogState(() {
+                          isOptimizing = true;
+                        });
+                        try {
+                          final syncProvider = context.read<SyncProvider>();
+                          final result = await medProvider.optimizeStorageAndCache(
+                            purgeOrphanedLogs: purgeOrphaned,
+                          );
+                          try {
+                            await syncProvider.clearLogs();
+                            syncProvider.clearDirtyTasks();
+                          } catch (_) {}
+                          if (ctx.mounted) {
+                            Navigator.pop(ctx);
+                          }
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  result.purgedRecordsCount > 0
+                                      ? '✅ Optimization complete: ${result.purgedRecordsCount} orphaned logs purged & index compacted.'
+                                      : '✅ Optimization complete: active indexes compacted & cache refreshed.',
+                                ),
+                                behavior: SnackBarBehavior.floating,
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                              ),
+                            );
+                          }
+                        } catch (e) {
+                          if (ctx.mounted) {
+                            Navigator.pop(ctx);
+                          }
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Optimization failed: $e')),
+                            );
+                          }
+                        }
+                      },
+                child: const Text('Optimize Now'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   // ── Build helpers ─────────────────────────────────────────────────────────
 
   Widget _buildSectionHeader(String title) {
@@ -872,6 +1008,25 @@ class _SettingsPageState extends State<SettingsPage> {
                         ),
                       ),
                       onTap: () => _showPersonalizationProfileDialog(context, medProvider.notificationProfileConfig),
+                    ),
+                    const Divider(height: 1, indent: 56),
+                    ListTile(
+                      leading: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0EA5E9).withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(
+                          Icons.cleaning_services_rounded,
+                          color: Color(0xFF0EA5E9),
+                          size: 20,
+                        ),
+                      ),
+                      title: const Text('Optimize Storage & Sync Cache', style: TextStyle(fontWeight: FontWeight.w600)),
+                      subtitle: const Text('Purge stale cache, clear orphaned intake logs, & compact index'),
+                      trailing: const Icon(Icons.chevron_right, size: 20),
+                      onTap: () => _showOptimizeStorageDialog(context, medProvider),
                     ),
                   ],
                 ),

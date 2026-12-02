@@ -35,6 +35,7 @@ class MainNavigationShell extends StatefulWidget {
 class _MainNavigationShellState extends State<MainNavigationShell>
     with SingleTickerProviderStateMixin {
   late int _currentIndex;
+  final Set<int> _mountedIndices = {};
   late final AnimationController _tabFadeController;
   late final Animation<double> _tabFadeAnimation;
 
@@ -42,6 +43,7 @@ class _MainNavigationShellState extends State<MainNavigationShell>
   void initState() {
     super.initState();
     _currentIndex = widget.initialIndex;
+    _mountedIndices.add(_currentIndex);
 
     _tabFadeController = AnimationController(
       vsync: this,
@@ -69,8 +71,35 @@ class _MainNavigationShellState extends State<MainNavigationShell>
     _tabFadeController.reset();
     setState(() {
       _currentIndex = index;
+      _mountedIndices.add(index);
     });
     _tabFadeController.forward();
+  }
+
+  Widget _buildTab(int index) {
+    if (widget.testTabViews != null) {
+      if (!_mountedIndices.contains(index)) {
+        return const SizedBox.shrink();
+      }
+      return widget.testTabViews![index];
+    }
+
+    if (!_mountedIndices.contains(index)) {
+      return const SizedBox.shrink();
+    }
+
+    switch (index) {
+      case 0:
+        return const MyHome(isInsideNavShell: true);
+      case 1:
+        return const MedicationListPage(isInsideNavShell: true);
+      case 2:
+        return const UnifiedInsightsView();
+      case 3:
+        return const SettingsPage(isInsideNavShell: true);
+      default:
+        return const SizedBox.shrink();
+    }
   }
 
   @override
@@ -83,12 +112,7 @@ class _MainNavigationShellState extends State<MainNavigationShell>
         opacity: _tabFadeAnimation,
         child: IndexedStack(
           index: _currentIndex,
-          children: widget.testTabViews ?? const [
-            MyHome(isInsideNavShell: true),
-            MedicationListPage(isInsideNavShell: true),
-            UnifiedInsightsView(),
-            SettingsPage(isInsideNavShell: true),
-          ],
+          children: List.generate(widget.testTabViews?.length ?? 4, _buildTab),
         ),
       ),
       bottomNavigationBar: SafeArea(

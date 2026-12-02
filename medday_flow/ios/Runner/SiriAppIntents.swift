@@ -513,45 +513,50 @@ extension Color {
 
 @available(iOS 16.0, *)
 enum MedDaySpotlightIndexer {
-    static func indexMedications(_ medications: [[String: Any]]) {
-        var items: [CSSearchableItem] = []
+    static func indexMedications(_ medications: [[String: Any]], group: DispatchGroup? = nil) {
+        AppDelegate.workerQueue.async {
+            var items: [CSSearchableItem] = []
 
-        for med in medications {
-            guard let id = med["id"] as? String,
-                  let name = med["name"] as? String else { continue }
+            for med in medications {
+                guard let id = med["id"] as? String,
+                      let name = med["name"] as? String else { continue }
 
-            let attributeSet = CSSearchableItemAttributeSet(contentType: .content)
-            attributeSet.title = name
-            let dosage = med["dosage"] as? String ?? ""
-            let formula = med["formula"] as? String ?? ""
-            let instructions = med["instructions"] as? String ?? ""
+                let attributeSet = CSSearchableItemAttributeSet(contentType: .content)
+                attributeSet.title = name
+                let dosage = med["dosage"] as? String ?? ""
+                let formula = med["formula"] as? String ?? ""
+                let instructions = med["instructions"] as? String ?? ""
 
-            var descParts: [String] = []
-            if !dosage.isEmpty { descParts.append(dosage) }
-            if !formula.isEmpty { descParts.append(formula) }
-            if !instructions.isEmpty { descParts.append(instructions) }
-            attributeSet.contentDescription = descParts.joined(separator: " • ")
+                var descParts: [String] = []
+                if !dosage.isEmpty { descParts.append(dosage) }
+                if !formula.isEmpty { descParts.append(formula) }
+                if !instructions.isEmpty { descParts.append(instructions) }
+                attributeSet.contentDescription = descParts.joined(separator: " • ")
 
-            var keywords = [name, "medication", "pill", "dose", "medday", "prescription"]
-            if !formula.isEmpty { keywords.append(formula) }
-            attributeSet.keywords = keywords
+                var keywords = [name, "medication", "pill", "dose", "medday", "prescription"]
+                if !formula.isEmpty { keywords.append(formula) }
+                attributeSet.keywords = keywords
 
-            let item = CSSearchableItem(
-                uniqueIdentifier: "medday://medication/\(id)",
-                domainIdentifier: "com.dartnexuslab.meddayflow.medications",
-                attributeSet: attributeSet
-            )
-            items.append(item)
-        }
+                let item = CSSearchableItem(
+                    uniqueIdentifier: "medday://medication/\(id)",
+                    domainIdentifier: "com.dartnexuslab.meddayflow.medications",
+                    attributeSet: attributeSet
+                )
+                items.append(item)
+            }
 
-        CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: ["com.dartnexuslab.meddayflow.medications"]) { _ in
-            if !items.isEmpty {
-                CSSearchableIndex.default().indexSearchableItems(items) { error in
-                    if let error = error {
-                        print("Spotlight indexing error: \(error)")
-                    } else {
-                        print("Successfully indexed \(items.count) medications into iOS Spotlight")
+            CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: ["com.dartnexuslab.meddayflow.medications"]) { _ in
+                if !items.isEmpty {
+                    CSSearchableIndex.default().indexSearchableItems(items) { error in
+                        if let error = error {
+                            print("Spotlight indexing error: \(error)")
+                        } else {
+                            print("Successfully indexed \(items.count) medications into iOS Spotlight")
+                        }
+                        group?.leave()
                     }
+                } else {
+                    group?.leave()
                 }
             }
         }

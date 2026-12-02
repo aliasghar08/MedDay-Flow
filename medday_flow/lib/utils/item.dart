@@ -112,6 +112,19 @@ class _ItemWidgetState extends State<ItemWidget> {
     if (!mounted) return;
 
     final previousStatus = _isChecked;
+    final now = DateTime.now();
+    final docId = widget.item.docId;
+    final taskProvider = context.read<TaskProvider>();
+
+    if (docId != null) {
+      if (taskProvider.isTaskWriteInFlight(docId)) {
+        return;
+      }
+      if (newStatus && taskProvider.shouldSkipTaskCompletion(docId, true)) {
+        return; // Write-once guard: already completed, 0 Firestore writes, 0 habit-stack triggers
+      }
+      taskProvider.markTaskWriteInFlight(docId);
+    }
 
     // Optimistic UI update
     setState(() {
@@ -119,17 +132,14 @@ class _ItemWidgetState extends State<ItemWidget> {
       _isProcessing = true;
     });
 
-    final now = DateTime.now();
-    final docId = widget.item.docId;
-
     if (docId != null) {
-      context.read<TaskProvider>().updateTaskOptimistically(
+      taskProvider.updateTaskOptimistically(
         docId,
         newStatus,
         newStatus ? now : null,
       );
       if (newStatus) {
-        context.read<TaskProvider>().checkHabitStackOnTaskCompleted(
+        taskProvider.checkHabitStackOnTaskCompleted(
           task: widget.item,
           medicationProvider: context.read<MedicationProvider>(),
         );
@@ -240,6 +250,9 @@ class _ItemWidgetState extends State<ItemWidget> {
         );
       }
     } finally {
+      if (docId != null) {
+        taskProvider.clearTaskWriteInFlight(docId);
+      }
       if (mounted) {
         setState(() {
           _isProcessing = false;
@@ -276,38 +289,39 @@ class _ItemWidgetState extends State<ItemWidget> {
 
     if (confirmed != true) return;
 
-    try {
-      final user = FirebaseAuth.instance.currentUser;
-      if (user == null || task.docId == null) return;
+    final user = FirebaseAuth.instance.currentUser;
+    final docId = task.docId;
+    if (user == null || docId == null) return;
 
-      await NativeAlarmHelper.cancelAlarmsForTask(task.docId!);
-      await NativeAlarmHelper.cancelAlarmById(notificationId);
-
-      await FirebaseFirestore.instance
-          .collection('users')
-          .doc(user.uid)
-          .collection('tasks')
-          .doc(task.docId)
-          .delete();
-
-      if (mounted) {
-        context.read<TaskProvider>().deleteTaskOptimistically(task.docId!);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text("Task deleted successfully"),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-        widget.onEditDone?.call();
-        widget.onTaskStatusChanged?.call();
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text("Failed to delete: $e")),
-        );
-      }
+    // 1. Optimistically remove from TaskProvider immediately (<1ms)
+    if (mounted) {
+      context.read<TaskProvider>().deleteTaskOptimistically(docId);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("Task deleted successfully"),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      widget.onEditDone?.call();
+      widget.onTaskStatusChanged?.call();
     }
+
+    // 2. Cancel alarms and delete from Firestore in background without blocking UI
+    final alarmId = notificationId;
+    Future(() async {
+      try {
+        await NativeAlarmHelper.cancelAlarmsForTask(docId);
+        await NativeAlarmHelper.cancelAlarmById(alarmId);
+        await FirebaseFirestore.instance
+            .collection('users')
+            .doc(user.uid)
+            .collection('tasks')
+            .doc(docId)
+            .delete();
+      } catch (e) {
+        debugPrint("Background error deleting task: $e");
+      }
+    });
   }
 
   TextSpan _highlightSearchText(String text, String query, TextStyle defaultStyle) {

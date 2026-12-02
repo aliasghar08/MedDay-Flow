@@ -1,3 +1,4 @@
+import 'dart:isolate';
 import 'package:medday_flow/utils/medication_model/frequency_and_dosage.dart';
 import 'package:medday_flow/utils/medication_model/medication_intake.dart';
 import 'package:medday_flow/utils/medication_model/medication_model.dart';
@@ -110,12 +111,51 @@ class MedicationAnalyticsData {
 }
 
 class MedicationAnalyticsService {
+  static final Map<String, MedicationAnalyticsData> _analyticsCache = {};
+
+  static String computeFingerprint(Medication medication, List<MedicationIntake> history) {
+    final latestTs = history.isNotEmpty ? history.first.scheduledTime.millisecondsSinceEpoch : 0;
+    return '${medication.medicationId}_${history.length}_$latestTs';
+  }
+
+  static void clearCache() {
+    _analyticsCache.clear();
+  }
+
+  /// Computes all analytical metrics in a background Dart isolate via Isolate.run() with memoization.
+  static Future<MedicationAnalyticsData> computeAnalyticsInIsolate({
+    required Medication medication,
+    required List<MedicationIntake> history,
+    MedicationSchedule? schedule,
+  }) async {
+    final fingerprint = computeFingerprint(medication, history);
+    final cached = _analyticsCache[fingerprint];
+    if (cached != null) {
+      return cached;
+    }
+
+    final payload = MedicationAnalyticsPayload(
+      medication: medication,
+      history: history,
+      schedule: schedule,
+    );
+    final result = await Isolate.run(() => computeAnalyticsInWorker(payload));
+    _analyticsCache[fingerprint] = result;
+    return result;
+  }
+
   /// Computes all analytical metrics from raw intakes and medication schedules
   static MedicationAnalyticsData computeAnalytics({
     required Medication medication,
     required List<MedicationIntake> history,
     MedicationSchedule? schedule,
   }) {
+    final fingerprint = computeFingerprint(medication, history);
+    final cached = _analyticsCache[fingerprint];
+    if (cached != null) {
+      return cached;
+    }
+
     final total = history.length;
     final taken = history.where((i) => i.status == IntakeStatus.taken).toList();
     final skipped = history.where((i) => i.status == IntakeStatus.skipped).toList();
@@ -370,7 +410,7 @@ class MedicationAnalyticsService {
       }
     }
 
-    return MedicationAnalyticsData(
+    final result = MedicationAnalyticsData(
       medication: medication,
       schedule: schedule,
       totalScheduled: total,
@@ -395,5 +435,29 @@ class MedicationAnalyticsService {
       dailyTrendLast30Days: trend30,
       clinicalInsights: insights,
     );
+    _analyticsCache[fingerprint] = result;
+    return result;
   }
+}
+
+/// Serializable payload container for computing medication analytics across isolate boundaries.
+class MedicationAnalyticsPayload {
+  final Medication medication;
+  final List<MedicationIntake> history;
+  final MedicationSchedule? schedule;
+
+  const MedicationAnalyticsPayload({
+    required this.medication,
+    required this.history,
+    this.schedule,
+  });
+}
+
+/// Top-level pure-Dart worker function for MedicationAnalyticsService.
+MedicationAnalyticsData computeAnalyticsInWorker(MedicationAnalyticsPayload payload) {
+  return MedicationAnalyticsService.computeAnalytics(
+    medication: payload.medication,
+    history: payload.history,
+    schedule: payload.schedule,
+  );
 }

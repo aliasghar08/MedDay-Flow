@@ -51,7 +51,7 @@ void main() {
 
       expect(event['summary'], equals('Project Standup'));
       expect(event['description'], contains('Discuss Sprint Goals'));
-      expect(event['description'], contains('[Synced from Medday Flow]'));
+      expect(event['description'], contains('[Synced from MedDay Flow]'));
       expect(event['start']['dateTime'], isNotNull);
       expect(event['end']['dateTime'], isNotNull);
       expect(event['extendedProperties']['private']['dailyPlannerTaskId'], equals('task_123'));

@@ -423,9 +423,13 @@ class _CareCirclePageState extends State<CareCirclePage> {
                 child: const Icon(Icons.vpn_key_rounded, color: Color(0xFF10B981), size: 20),
               ),
               const SizedBox(width: 10),
-              const Text(
-                'Join with Invite Code',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              const Expanded(
+                child: Text(
+                  'Join with Invite Code',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
               ),
             ],
           ),
@@ -1326,9 +1330,13 @@ class _CareCirclePageState extends State<CareCirclePage> {
       children: [
         Row(
           children: [
-            Text(
-              title,
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            Flexible(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
             ),
             if (count > 0) ...[
               const SizedBox(width: 8),

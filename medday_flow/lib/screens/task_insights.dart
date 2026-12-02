@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:medday_flow/widgets/charts/custom_charts.dart';
 import 'package:medday_flow/widgets/ad_banner_widget.dart';
+import 'package:medday_flow/widgets/native_ad_card_widget.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:medday_flow/utils/catalog.dart';
@@ -29,12 +30,18 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) throw Exception('User not logged in');
 
-    return await FirebaseFirestore.instance
+    final docRef = FirebaseFirestore.instance
         .collection('users')
         .doc(user.uid)
         .collection('tasks')
-        .doc(widget.task.docId)
-        .get();
+        .doc(widget.task.docId);
+
+    try {
+      final cached = await docRef.get(const GetOptions(source: Source.cache));
+      if (cached.exists) return cached;
+    } catch (_) {}
+
+    return await docRef.get();
   }
 
   @override
@@ -136,6 +143,8 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
                 children: [
                   // Existing analytics content
                   _buildTaskAnalytics(context, taskData),
+
+                  const NativeAdCardWidget(variant: NativeCardVariant.auto),
 
                   // Add chart section header
                   if (stamps.isNotEmpty || notificationTimes.isNotEmpty)
@@ -1506,6 +1515,7 @@ String _formatTimeOfDay(BuildContext context, TimeOfDay time) {
 
   Widget _buildLegendItem(Color color, String label) {
     return Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
         Container(
           width: 12,

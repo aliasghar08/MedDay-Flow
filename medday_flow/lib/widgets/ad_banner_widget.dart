@@ -1,14 +1,18 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
+import 'package:medday_flow/main.dart' show appRouteObserver;
 import 'package:medday_flow/services/ad_service.dart';
 
-/// Reusable Google Mobile Ads banner widget.
-/// - Full-width native dock with theme-aware background color.
-/// - Crisp top divider and subtle shadow separating scrollable content from the ad.
-/// - Safe area integration ensuring the bottom background fills the iPhone home indicator seamlessly.
-/// - Headroom padding so the Google test mode overlay does not overflow into screen content.
-/// - Automatically collapses when the keyboard is active to prevent blocking form inputs.
+/// Reusable Google Mobile Ads banner widget with route-aware ownership.
+/// - Subscribes to [appRouteObserver] via [RouteAware] so only the topmost visible
+///   route attaches and displays an active [BannerAd] (eliminating offstage route contention).
+/// - Uses [LayoutBuilder] + [MediaQuery] to compute available width and reload cleanly
+///   when orientation or viewport width changes.
+/// - Zero-jump [AnimatedSize] (`220ms`) + [AnimatedOpacity] (`200ms`) entrance.
+/// - `1px` top hairline border, subtle upward ambient shadow, `10pt` accidental-tap buffer,
+///   and `SafeArea(top: false, bottom: true)` inside a theme-aware full-width dock.
+/// - Collapses cleanly to [SizedBox.shrink] when keyboard is active (`viewInsets.bottom > 80`).
 class AdBannerWidget extends StatefulWidget {
   const AdBannerWidget({super.key});
 
@@ -16,117 +20,203 @@ class AdBannerWidget extends StatefulWidget {
   State<AdBannerWidget> createState() => _AdBannerWidgetState();
 }
 
-class _AdBannerWidgetState extends State<AdBannerWidget> {
+class _AdBannerWidgetState extends State<AdBannerWidget> with RouteAware {
   BannerAd? _bannerAd;
   bool _isLoaded = false;
+  bool _isCurrentRoute = true;
+  int _lastWidth = 0;
+  Orientation? _lastOrientation;
+  ModalRoute<void>? _subscribedRoute;
 
   @override
   void initState() {
     super.initState();
-    _loadBanner();
+    AdService.instance.addListener(_onAdServiceChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _isCurrentRoute = ModalRoute.of(context)?.isCurrent ?? true;
+      final width = MediaQuery.of(context).size.width.truncate();
+      final orientation = MediaQuery.of(context).orientation;
+      _attachOrReloadForViewport(width, orientation);
+    });
   }
 
-  Future<void> _loadBanner() async {
-    if (kIsWeb) return;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route != null && route != _subscribedRoute) {
+      if (_subscribedRoute != null) {
+        appRouteObserver.unsubscribe(this);
+      }
+      _subscribedRoute = route;
+      appRouteObserver.subscribe(this, route);
+    }
+    _isCurrentRoute = route?.isCurrent ?? true;
+  }
 
-    await AdService.instance.initialize();
+  @override
+  void didPush() {
     if (!mounted) return;
+    _isCurrentRoute = true;
+    final width = _lastWidth > 0 ? _lastWidth : MediaQuery.of(context).size.width.truncate();
+    final orientation = _lastOrientation ?? MediaQuery.of(context).orientation;
+    _attachOrReloadForViewport(width, orientation);
+  }
 
+  @override
+  void didPushNext() {
+    if (!mounted) return;
+    setState(() {
+      _isCurrentRoute = false;
+      _detachBanner();
+    });
+  }
+
+  @override
+  void didPopNext() {
+    if (!mounted) return;
+    _isCurrentRoute = true;
+    final width = _lastWidth > 0 ? _lastWidth : MediaQuery.of(context).size.width.truncate();
+    final orientation = _lastOrientation ?? MediaQuery.of(context).orientation;
+    _attachOrReloadForViewport(width, orientation);
+  }
+
+  @override
+  void didPop() {
+    if (!mounted) return;
+    _isCurrentRoute = false;
+    _detachBanner();
+  }
+
+  void _detachBanner() {
     _bannerAd?.dispose();
     _bannerAd = null;
+    _isLoaded = false;
+  }
 
-    final ad = BannerAd(
-      adUnitId: AdService.instance.bannerAdUnitId,
-      size: AdSize.banner,
-      request: const AdRequest(),
-      listener: BannerAdListener(
-        onAdLoaded: (ad) {
-          if (!mounted) {
-            ad.dispose();
-            return;
-          }
-          setState(() {
-            _bannerAd = ad as BannerAd;
-            _isLoaded = true;
-          });
-        },
-        onAdFailedToLoad: (ad, error) {
-          debugPrint('AdBannerWidget: Failed to load banner ad: $error');
-          ad.dispose();
-          if (mounted) {
-            setState(() {
-              _bannerAd = null;
-              _isLoaded = false;
-            });
-            // Auto retry after 5s
-            Future.delayed(const Duration(seconds: 5), () {
-              if (mounted && !_isLoaded) {
-                _loadBanner();
-              }
-            });
-          }
-        },
-      ),
-    );
+  void _onAdServiceChanged() {
+    if (!mounted || _isLoaded || !_isCurrentRoute) return;
+    final width = _lastWidth > 0 ? _lastWidth : MediaQuery.of(context).size.width.truncate();
+    final orientation = _lastOrientation ?? MediaQuery.of(context).orientation;
+    _attachOrReloadForViewport(width, orientation);
+  }
 
-    ad.load();
+  void _attachOrReloadForViewport(int width, Orientation orientation) {
+    if (kIsWeb || !mounted || width <= 0 || !_isCurrentRoute) return;
+
+    final viewportChanged =
+        (_lastWidth > 0 && (_lastWidth - width).abs() > 8) ||
+        (_lastOrientation != null && _lastOrientation != orientation);
+
+    _lastWidth = width;
+    _lastOrientation = orientation;
+
+    if (viewportChanged && _isLoaded) {
+      _detachBanner();
+    }
+
+    if (_isLoaded) return;
+
+    final ad = AdService.instance.acquirePrewarmedBanner(width: width);
+    if (ad != null) {
+      setState(() {
+        _bannerAd = ad;
+        _isLoaded = true;
+      });
+    }
   }
 
   @override
   void dispose() {
-    _bannerAd?.dispose();
+    AdService.instance.removeListener(_onAdServiceChanged);
+    if (_subscribedRoute != null) {
+      appRouteObserver.unsubscribe(this);
+      _subscribedRoute = null;
+    }
+    _detachBanner();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    // Hide completely when keyboard is active to prevent blocking form inputs
-    final isKeyboardOpen = MediaQuery.of(context).viewInsets.bottom > 80;
-    if (isKeyboardOpen || !_isLoaded || _bannerAd == null) {
+    final media = MediaQuery.of(context);
+    final isKeyboardOpen = media.viewInsets.bottom > 80;
+    final routeIsCurrent = ModalRoute.of(context)?.isCurrent ?? _isCurrentRoute;
+
+    if (isKeyboardOpen || !routeIsCurrent || !_isCurrentRoute) {
       return const SizedBox.shrink();
     }
 
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final dockBg = isDark ? const Color(0xFF1E1E1E) : Colors.white;
-    final borderColor =
-        isDark ? const Color(0xFF2E2E2E) : const Color(0xFFE5E7EB);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final availableWidth = (constraints.hasBoundedWidth && constraints.maxWidth > 0)
+            ? constraints.maxWidth.truncate()
+            : media.size.width.truncate();
 
-    return Container(
-      width: double.infinity,
-      clipBehavior: Clip.hardEdge,
-      decoration: BoxDecoration(
-        color: dockBg,
-        border: Border(
-          top: BorderSide(
-            color: borderColor,
-            width: 1.0,
-          ),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.04),
-            offset: const Offset(0, -2),
-            blurRadius: 4,
-          ),
-        ],
-      ),
-      child: SafeArea(
-        top: false,
-        bottom: true,
-        child: Padding(
-          // Top padding provides headroom for the Google test mode pill
-          padding: const EdgeInsets.only(top: 8.0, bottom: 4.0),
-          child: Align(
-            alignment: Alignment.center,
-            heightFactor: 1.0,
-            child: SizedBox(
-              width: _bannerAd!.size.width.toDouble(),
-              height: _bannerAd!.size.height.toDouble(),
-              child: AdWidget(ad: _bannerAd!),
-            ),
-          ),
-        ),
-      ),
+        if ((_lastWidth > 0 && (_lastWidth - availableWidth).abs() > 8) ||
+            (_lastOrientation != null && _lastOrientation != media.orientation)) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              _attachOrReloadForViewport(availableWidth, media.orientation);
+            }
+          });
+        }
+
+        final showBanner = _isLoaded && _bannerAd != null;
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        final dockBg = isDark ? const Color(0xFF1E1E1E) : Colors.white;
+        final borderColor =
+            isDark ? const Color(0xFF2E2E2E) : const Color(0xFFE5E7EB);
+
+        return AnimatedSize(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          child: !showBanner
+              ? const SizedBox.shrink()
+              : AnimatedOpacity(
+                  duration: const Duration(milliseconds: 200),
+                  opacity: showBanner ? 1.0 : 0.0,
+                  child: Container(
+                    width: double.infinity,
+                    clipBehavior: Clip.hardEdge,
+                    decoration: BoxDecoration(
+                      color: dockBg,
+                      border: Border(
+                        top: BorderSide(
+                          color: borderColor,
+                          width: 1.0,
+                        ),
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.05),
+                          offset: const Offset(0, -3),
+                          blurRadius: 6,
+                        ),
+                      ],
+                    ),
+                    child: SafeArea(
+                      top: false,
+                      bottom: true,
+                      child: Padding(
+                        // 10pt top accidental-tap buffer above the ad creative
+                        padding: const EdgeInsets.only(top: 10.0, bottom: 4.0),
+                        child: Align(
+                          alignment: Alignment.center,
+                          heightFactor: 1.0,
+                          child: SizedBox(
+                            width: _bannerAd!.size.width.toDouble(),
+                            height: _bannerAd!.size.height.toDouble(),
+                            child: AdWidget(ad: _bannerAd!),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+        );
+      },
     );
   }
 }

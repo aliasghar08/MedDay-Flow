@@ -70,16 +70,18 @@ class MedicationPillGraphic extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: size,
-      height: size,
-      child: CustomPaint(
-        size: Size(size, size),
-        painter: _PillPainter(
-          shape: shape,
-          primaryColor: primaryColor,
-          secondaryColor: secondaryColor,
-          showShadow: showShadow,
+    return RepaintBoundary(
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: CustomPaint(
+          size: Size(size, size),
+          painter: _PillPainter(
+            shape: shape,
+            primaryColor: primaryColor,
+            secondaryColor: secondaryColor,
+            showShadow: showShadow,
+          ),
         ),
       ),
     );
