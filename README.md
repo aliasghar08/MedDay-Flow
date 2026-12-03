@@ -3,21 +3,21 @@
 [![Flutter](https://img.shields.io/badge/Flutter-%2302569B.svg?style=for-the-badge&logo=Flutter&logoColor=white)](https://flutter.dev)
 [![Dart](https://img.shields.io/badge/Dart-%230175C2.svg?style=for-the-badge&logo=dart&logoColor=white)](https://dart.dev)
 [![Firebase](https://img.shields.io/badge/Firebase-%23039BE5.svg?style=for-the-badge&logo=firebase)](https://firebase.google.com/)
+[![Swift](https://img.shields.io/badge/Swift-iOS%20%2F%20watchOS-%23F05138.svg?style=for-the-badge&logo=swift&logoColor=white)](https://swift.org/)
 [![Kotlin](https://img.shields.io/badge/Kotlin-%237F52FF.svg?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
-[![Android 14+ Ready](https://img.shields.io/badge/Android%2014%2B-Compatible-3DDC84.svg?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com/)
 
-**MedDay Flow** is a high-performance, offline-first personal productivity, medication scheduling, and habit-tracking application built with Flutter, Firebase, and custom Native Android Kotlin platform services. Engineered with a zero-bloat philosophy, it delivers enterprise-grade reliability, circadian-aware scheduling, bi-directional cloud sync, and custom canvas-rendered analytics.
+**MedDay Flow** is a high-performance, offline-first personal productivity, medication scheduling, and biometric vitals companion built with Flutter, Firebase, Swift (iOS/WidgetKit/ActivityKit/watchOS), and Kotlin (Android). Engineered with a zero-bloat philosophy, it delivers circadian-aware scheduling, universal smartwatch telemetry, on-device neural ML, interactive widgets, and physician-ready PDF reports—all 100% free with zero paywalls.
 
 ---
 
 ## 🌟 Key Highlights & Architecture
 
-- **⚡ Zero External Package Bloat:** Core capabilities like state management, alarm scheduling, biometrics, charts, connectivity, preferences, and sharing are implemented using pure Flutter and custom Native Kotlin platform channels rather than bulky third-party dependencies.
-- **🌙 Circadian / Waking Day Engine:** Proprietary logical day algorithm with customizable cutoffs (e.g., 4:00 AM) that aligns medication and habit tracking with real human sleep cycles instead of strict midnight calendar flips.
-- **⏰ Custom Native Android Alarm Engine:** 100% custom Kotlin implementation using `AlarmManager`, Foreground Services, WakeLocks, and Boot Receivers with OEM battery optimization bypasses (Xiaomi, Samsung, Oppo, Vivo, Infinix, Tecno).
-- **🔄 Universal Sync Hub:** Bi-directional synchronization with Google Calendar, Google Tasks, and Apple Health / Health Connect with smart conflict resolution.
-- **📊 Canvas-Rendered Analytics:** High-performance custom `CustomPainter` bar and pie charts rendered directly on the Flutter canvas with zero chart library overhead.
-- **🛡️ Native Security & Biometrics:** Passkey, Fingerprint, and Face Unlock via Android Credential Manager & BiometricPrompt.
+- **⚡ Zero External Package Bloat:** Core capabilities like state management (`custom_state_management.dart`), alarm scheduling, biometrics, charts, connectivity, preferences, sharing, and on-device ML inference run on pure Flutter/Dart and custom Native Swift/Kotlin platform channels.
+- **🌙 Circadian / Waking Day Engine:** Proprietary logical day algorithm with a 4:00 AM cutoff that aligns medication, task, and biometric telemetry windows with real human sleep cycles instead of strict midnight calendar flips.
+- **⌚ Universal Smartwatch & Derived Telemetry Hub:** Works across **all smartwatches** (Apple Watch, CO-FIT, Da Fit, FitCloudPro, GloryFit, VeryFit, H Band, Amazfit/Zepp, Samsung Galaxy Watch, Google Pixel Watch / Wear OS, Xiaomi Mi Fitness, Huawei Health, Garmin Connect, Fitbit, and Withings) via HealthKit, Health Connect, `WCSession`, and ANCS wrist actions.
+- **🧠 On-Device Neural ML & Localization:** Pure-Dart `Isolate.run` inference (`OnDeviceMlService`, `TaskMLService`, `NeuralLocalizationService`) predicts task categories, optimal circadian slots, proactive deferral risk nudges, and multi-language UI translations off the main UI thread.
+- **📱 100% Free iOS Widgets, Dynamic Island & Watch Companion:** Interactive `WidgetKit` Home/Lock Screen widgets (with Lock Screen medication name masking), `ActivityKit` Dynamic Island Live Activities, and `MedDayWatch` SwiftUI companion.
+- **🎨 Theme-Aware 4-Tier Elevation (`AppElevation`):** Light/Dark adaptive `ElevatedSurface` depth hierarchy (`recessed`, `card`, `hero`, `floating`) verified for zero overflow across compact (`320px`–`375px`) to Pro Max (`430px`) viewports at `1.0x` and `1.3x` Dynamic Type.
 
 ---
 
@@ -29,11 +29,18 @@
 - **Auto-Reset & Streak System:** Automatically resets recurring tasks at the waking-day boundary while capturing completion stamps and calculating unbroken streak statistics.
 - **Instant Local Search & Filtering:** Fast in-memory querying and multi-attribute filtering (priority, status, category, date range) without querying the backend repeatedly.
 
-### 2. 💊 Medication & Circadian Intake Tracker
+### 2. 💊 Medication, Circadian Intake & Smart Edit Propagation
 - **Logical Waking Day Boundary (4:00 AM Cutoff):** Late-night doses taken after midnight (12:00 AM – 3:59 AM) are correctly attributed to the current waking cycle's bedtime schedule.
-- **Flexible Dosage Schedules:** Daily, specific weekdays, interval days (e.g., every 3 days), PRN (as-needed), and tapering regimens.
-- **Inventory & Refill Alerts:** Tracks current pill/unit inventory, logs consumption, and alerts when stock is running low.
-- **Adherence Metrics:** Visual progress indicators calculating taken, missed, and skipped medication rates.
+- **Smart Edit Propagation (`MedicationEditDiff`):** Intrinsic medicine edits (name, 3D shape, color, formula, meal instructions) propagate globally across historical logs and today's doses automatically; timing or dosage edits immediately update today's upcoming & future doses with a clean choice for whether to update today's previous doses.
+- **Flexible Dosage Schedules & 3D Digital Pillbox:** Daily, multi-time, weekday, interval, PRN (with safety guardrails), habit-stacked, and multi-step tapering/titration regimens rendered in a circadian 4-compartment 3D Digital Pillbox.
+- **Offline Drug Safety & Doctor PDF Reports:** Local drug-interaction & duplicate-therapy guard plus `MedicationPdfReportService` exporting adherence history alongside split BP, HRV, Stress Load, and Rate-Pressure Product telemetry.
+- **Care Circle & Managed Dependents:** Family/caregiver profile sharing and on-device dependent tracking.
+
+### 3. ⌚ Universal Smartwatch, Split BP & Derived Biometric Telemetry
+- **All Smartwatches Supported:** Unified source recognition across Apple Watch, CO-FIT, Da Fit, FitCloudPro, GloryFit, VeryFit, H Band, Amazfit/Zepp, Samsung Galaxy Watch, Wear OS, Xiaomi Mi Fitness, Huawei Health, Garmin Connect, Fitbit, and Withings.
+- **Detailed Split Blood Pressure:** Separate **Systolic (SYS)** and **Diastolic (DIA)** capture, `HKCorrelation` + 60s separate-sample HealthKit pairing, individual AHA/ACC staging, **Pulse Pressure**, and **Mean Arterial Pressure (MAP)**.
+- **HRV & Derived Telemetry (`DerivedVitalsAnalytics`):** Read-only `SDNN` / `RMSSD` HRV capture with 14-day rolling personal baselines, **Autonomic Recovery & Stress Load (`0–100`)**, **Rate-Pressure Product (`RPP`)**, **Shock Index**, **SpO₂ Delta**, and **4:00 AM Waking-Day Step Velocity**.
+- **Interactive Widgets, Dynamic Island & ANCS Wrist Actions:** iOS 17+ `WidgetKit` Take buttons, Lock Screen privacy masking (`maskWidgetMedNames`), `ActivityKit` Live Activities, `MedDayWatch` companion sync, and `MEDDAY_DOSE_CATEGORY` ANCS wrist actions (`Take Dose` / `Snooze 15m`) with `smartwatchCompactAlerts` and a 1-tap `Send Test Watch Alert` button.
 
 ### 3. ⏰ Custom Native Alarm & Notification System
 - **Exact Alarms:** Deep integration with Android 12+ / 13+ / 14+ `SCHEDULE_EXACT_ALARM` and `USE_EXACT_ALARM` permissions.
@@ -170,9 +177,12 @@ medday_flow/
 │   ├── firebase_options.dart             # Firebase platform options
 │   └── main.dart                         # Application entrypoint & initialization
 └── test/
-    ├── circadian_intake_engine_test.dart # Circadian 4:00 AM cutoff unit tests
-    ├── medication_provider_test.dart     # Medication state unit tests
-    └── sync_engine_test.dart             # Calendar & Tasks sync payload unit tests
+    ├── medication_edit_propagation_test.dart # Smart medication edit propagation tests
+    ├── medication_provider_test.dart         # Medication state & optimistic persistence tests
+    ├── sync_engine_test.dart                 # Calendar & Tasks sync payload unit tests
+    ├── task_ml_service_test.dart             # On-device TaskMLService & deferral risk tests
+    ├── watch_vitals_service_test.dart        # Split BP, HRV, DerivedVitalsAnalytics & UI tests
+    └── widget_and_live_activity_bridge_test.dart # App Group, ANCS & zero-paywall tests
 ```
 
 ---

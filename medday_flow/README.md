@@ -3,10 +3,10 @@
 [![Flutter](https://img.shields.io/badge/Flutter-%2302569B.svg?style=for-the-badge&logo=Flutter&logoColor=white)](https://flutter.dev)
 [![Dart](https://img.shields.io/badge/Dart-%230175C2.svg?style=for-the-badge&logo=dart&logoColor=white)](https://dart.dev)
 [![Firebase](https://img.shields.io/badge/Firebase-%23039BE5.svg?style=for-the-badge&logo=firebase)](https://firebase.google.com/)
+[![Swift](https://img.shields.io/badge/Swift-iOS%20%2F%20watchOS-%23F05138.svg?style=for-the-badge&logo=swift&logoColor=white)](https://swift.org/)
 [![Kotlin](https://img.shields.io/badge/Kotlin-%237F52FF.svg?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
-[![Android 14+ Ready](https://img.shields.io/badge/Android%2014%2B-Compatible-3DDC84.svg?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com/)
 
-**MedDay Flow** is a high-performance, offline-first personal productivity, medication scheduling, and habit-tracking application built with Flutter, Firebase, and custom Native Android Kotlin platform services. Engineered with a zero-bloat philosophy, it delivers enterprise-grade reliability, circadian-aware scheduling, bi-directional cloud sync, and custom canvas-rendered analytics.
+**MedDay Flow** is a high-performance, offline-first personal productivity, medication scheduling, and biometric vitals companion built with Flutter, Firebase, Swift (iOS/WidgetKit/ActivityKit/watchOS), and Kotlin (Android). Engineered with a zero-bloat philosophy, it delivers circadian-aware scheduling, universal smartwatch telemetry, on-device neural ML, interactive widgets, and physician-ready PDF reports—all 100% free with zero paywalls.
 
 ---
 
@@ -191,8 +191,8 @@ medday_flow/
 
 1. **Clone the repository:**
    ```bash
-   git clone https://github.com/your-username/daily_planner.git
-   cd daily_planner
+   git clone https://github.com/aliasghar08/MedDay-Flow.git
+   cd MedDay-Flow/medday_flow
    ```
 
 2. **Install Flutter dependencies:**
@@ -221,14 +221,17 @@ medday_flow/
 The project includes an extensive suite of automated tests verifying core algorithmic integrity:
 
 ```bash
-# Run all unit tests
-flutter test
+# Run static analysis
+flutter analyze --no-pub --fatal-infos
 
-# Run Circadian Waking Day logic tests
-flutter test test/circadian_intake_engine_test.dart
+# Run all 272 unit & widget tests
+flutter test --no-pub
 
-# Run Cloud Sync Engine payload tests
-flutter test test/sync_engine_test.dart
+# Run specific suites
+flutter test --no-pub test/watch_vitals_service_test.dart
+flutter test --no-pub test/medication_edit_propagation_test.dart
+flutter test --no-pub test/task_ml_service_test.dart
+flutter test --no-pub test/widget_and_live_activity_bridge_test.dart
 ```
 
 ---

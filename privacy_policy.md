@@ -1,6 +1,6 @@
 # Privacy Policy for MedDay Flow
 
-**Effective Date:** September 29, 2026  
+**Effective Date:** December 3, 2026  
 **Developer:** Ali Asghar  
 
 Thank you for choosing **MedDay Flow** ("we," "our," or "us"). This Privacy Policy explains how your personal and health-related information is collected, used, and protected when you use our mobile application.
@@ -13,7 +13,8 @@ We respect your privacy and are committed to protecting it. Depending on how you
 
 * **Account Information:** When you register for an account, we collect your email address and authentication credentials securely through our backend service providers (such as Firebase).
 * **User-Generated Content:** This includes the tasks, schedules, reminders, and medication tracking notes that you input into the app.
-* **Health and Wellness Data:** Information related to your medication schedules and dosage times, which is stored locally or synchronized securely to assist you with your daily routines.
+* **Health and Wellness Data:** Information related to your medication schedules, dosage times, and—if you explicitly grant permission—biometric vitals synced from Apple HealthKit or Android Health Connect (Steps, Heart Rate, Resting Heart Rate, read-only Heart Rate Variability (HRV), Blood Pressure (Systolic & Diastolic), Blood Oxygen (SpO₂), Sleep, and Active Calories). Biometric data is used solely to display in-app health telemetry and generate physician PDF reports on your device; it is never sold or used for advertising.
+* **On-Device ML & Voice/OCR Processing:** Task intent predictions, deferral risk nudges, neural UI translations, voice-to-task dictation, and prescription label scanning run locally on your device.
 * **Device and Usage Data:** Basic diagnostic information, crash logs, and app performance metrics to help us improve stability and user experience.
 
 ---
@@ -43,8 +44,8 @@ MedDay Flow may integrate with external services to enhance your experience (suc
 
 ## 5. Your Choices and Data Rights
 
-* **Access and Update:** You can view and update your account details and schedule items directly within the app settings.
-* **Account Deletion:** You have the right to request the complete deletion of your account and associated data by contacting us directly.
+* **Access, Privacy Controls & Update:** You can view and update your account details, schedule items, and privacy preferences (including hiding medication names on Lock Screen widgets) directly within the app settings.
+* **Account Deletion:** You have the right to permanently delete your account and associated data at any time in **Settings → Delete Account** or by following our [User Data Deletion Instructions](data_deletion.md).
 
 ---
 
