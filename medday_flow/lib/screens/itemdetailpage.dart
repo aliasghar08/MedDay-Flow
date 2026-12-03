@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:medday_flow/utils/alarm_helper.dart';
 import 'package:medday_flow/utils/catalog.dart';
+import 'package:medday_flow/utils/task_templates.dart';
 import 'package:medday_flow/widgets/ad_banner_widget.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -464,6 +465,29 @@ class _ItemDetailPageState extends State<ItemDetailPage> {
           title: const Text("Task Detail"),
           backgroundColor: _getTaskTypeColor().withValues(alpha: 0.1),
           foregroundColor: _getTaskTypeColor(),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.bookmark_add_outlined),
+              tooltip: 'Save as Template',
+              onPressed: () async {
+                final messenger = ScaffoldMessenger.of(context);
+                await TaskTemplateStore.saveUserTemplate(
+                  TaskTemplate(
+                    id: 'tpl_${DateTime.now().millisecondsSinceEpoch}',
+                    title: widget.task.title,
+                    estimatedMinutes: widget.task.estimatedMinutes,
+                    categoryTag: widget.task.categoryTag,
+                    isSequential: widget.task.isSequential,
+                    steps: widget.task.subtasks.map((s) => s.title).toList(),
+                  ),
+                );
+                if (!mounted) return;
+                messenger.showSnackBar(
+                  SnackBar(content: Text('Saved "${widget.task.title}" as template.')),
+                );
+              },
+            ),
+          ],
         ),
         body: Padding(
           padding: const EdgeInsets.all(16),
@@ -861,52 +885,106 @@ class _ItemDetailPageState extends State<ItemDetailPage> {
   );
 
   // ✅ UPDATED: Same loading-in-place pattern.
-  Widget _buildNotificationTimesExpansion() => Card(
-    elevation: 2,
-    child: ExpansionTile(
-      leading: const Icon(Icons.notifications),
-      title: const Text("Scheduled Notifications"),
-      children: _isLoading
-          ? [
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 16),
-                child: Center(
-                  child: SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+  Widget _buildNotificationTimesExpansion() {
+    final slots = widget.task.sortedNotificationTimeSlots;
+    final lead = widget.task.reminderLeadMinutes;
+    return Card(
+      elevation: 2,
+      child: ExpansionTile(
+        leading: const Icon(Icons.notifications),
+        title: const Text("Scheduled Notifications"),
+        subtitle: Text(
+          widget.task.formattedNotificationSummary(context),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+        children: _isLoading
+            ? [
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 16),
+                  child: Center(
+                    child: SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
                   ),
                 ),
-              ),
-            ]
-          : notificationTimes.isEmpty
-              ? [
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 12),
-                    child: Center(
-                      child: Text(
-                        "No notifications scheduled",
-                        style: TextStyle(color: Colors.grey),
+              ]
+            : (slots.isEmpty && notificationTimes.isEmpty)
+                ? [
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 12),
+                      child: Center(
+                        child: Text(
+                          "No notifications scheduled",
+                          style: TextStyle(color: Colors.grey),
+                        ),
                       ),
                     ),
-                  ),
-                ]
-              : notificationTimes
-                  .map(
-                    (date) => ListTile(
-                      leading: Icon(
-                        Icons.notifications_active,
-                        color: _getRecurrenceColor(),
+                  ]
+                : [
+                    if (slots.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: slots.map((slot) {
+                                final tod = Task.parseHhMm(slot);
+                                final formatted = tod != null
+                                    ? MaterialLocalizations.of(context)
+                                        .formatTimeOfDay(tod)
+                                    : slot;
+                                return Chip(
+                                  avatar: Icon(
+                                    Icons.notifications_active,
+                                    size: 16,
+                                    color: _getRecurrenceColor(),
+                                  ),
+                                  label: Text(
+                                    lead > 0
+                                        ? '$formatted (-${lead}m)'
+                                        : formatted,
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                            if (_notificationRecurrence !=
+                                NotificationRecurrence.none) ...[
+                              const SizedBox(height: 8),
+                              Text(
+                                _getRecurrenceDescription(),
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: Colors.grey,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      )
+                    else
+                      ...notificationTimes.map(
+                        (date) => ListTile(
+                          leading: Icon(
+                            Icons.notifications_active,
+                            color: _getRecurrenceColor(),
+                          ),
+                          title: Text(_formatShortDateTime(date)),
+                          subtitle: _notificationRecurrence !=
+                                  NotificationRecurrence.none
+                              ? Text(_getRecurrenceDescription())
+                              : const Text("Single notification"),
+                        ),
                       ),
-                      title: Text(_formatShortDateTime(date)),
-                      subtitle: _notificationRecurrence != NotificationRecurrence.none
-                          ? Text(_getRecurrenceDescription())
-                          : const Text("Single notification"),
-                    ),
-                  )
-                  .toList(),
-    ),
-  );
+                  ],
+      ),
+    );
+  }
 
   // ✅ UPDATED: Same loading-in-place pattern.
   Widget _buildEditHistory() => Card(

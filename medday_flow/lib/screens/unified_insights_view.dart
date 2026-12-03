@@ -6,6 +6,7 @@ import 'package:medday_flow/screens/sync_integrations_page.dart';
 import 'package:medday_flow/services/custom_state_management.dart';
 import 'package:medday_flow/utils/performance_page/daily_tasks.dart';
 import 'package:medday_flow/utils/performance_page/total_tasks.dart';
+import 'package:medday_flow/widgets/app_elevation.dart';
 import 'package:medday_flow/widgets/premium_animations.dart';
 
 /// Unified Performance & Adherence Insights screen.
@@ -78,16 +79,13 @@ class _UnifiedInsightsViewState extends State<UnifiedInsightsView>
 
   Widget _buildSegmentedControl(bool isDark) {
     final activeColor = Theme.of(context).colorScheme.primary;
-    final inactiveBg = isDark ? const Color(0xFF1F232B) : const Color(0xFFEEF2F6);
 
     return Container(
       padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: inactiveBg,
+      decoration: AppElevation.decoration(
+        context,
+        ElevationTier.card,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: isDark ? Colors.white.withValues(alpha: 0.05) : const Color(0xFFE2E8F0),
-        ),
       ),
       child: Row(
         children: [
@@ -104,17 +102,15 @@ class _UnifiedInsightsViewState extends State<UnifiedInsightsView>
                 padding: const EdgeInsets.symmetric(vertical: 10),
                 decoration: BoxDecoration(
                   color: _selectedSegment == 0
-                      ? (isDark ? const Color(0xFF2B303C) : Colors.white)
+                      ? AppElevation.surfaceColor(context, ElevationTier.hero)
                       : Colors.transparent,
                   borderRadius: BorderRadius.circular(10),
                   boxShadow: _selectedSegment == 0
-                      ? [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.06),
-                            blurRadius: 4,
-                            offset: const Offset(0, 2),
-                          ),
-                        ]
+                      ? AppElevation.shadows(
+                          context,
+                          ElevationTier.hero,
+                          accentColor: activeColor,
+                        )
                       : null,
                 ),
                 child: Row(
@@ -219,17 +215,11 @@ class _UnifiedInsightsViewState extends State<UnifiedInsightsView>
         Container(
           width: double.infinity,
           padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            color: cardColor,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: borderColor, width: 1),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.04),
-                blurRadius: 10,
-                offset: const Offset(0, 4),
-              ),
-            ],
+          decoration: AppElevation.decoration(
+            context,
+            ElevationTier.hero,
+            borderRadius: BorderRadius.circular(20),
+            accentColor: const Color(0xFF10B981),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -424,10 +414,10 @@ class _UnifiedInsightsViewState extends State<UnifiedInsightsView>
           },
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            decoration: BoxDecoration(
-              color: cardColor,
+            decoration: AppElevation.decoration(
+              context,
+              ElevationTier.card,
               borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: borderColor, width: 1),
             ),
             child: Row(
               children: [
@@ -604,10 +594,10 @@ class _UnifiedInsightsViewState extends State<UnifiedInsightsView>
           },
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            decoration: BoxDecoration(
-              color: cardColor,
+            decoration: AppElevation.decoration(
+              context,
+              ElevationTier.card,
               borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: borderColor, width: 1),
             ),
             child: Row(
               children: [
@@ -653,10 +643,10 @@ class _UnifiedInsightsViewState extends State<UnifiedInsightsView>
           },
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            decoration: BoxDecoration(
-              color: cardColor,
+            decoration: AppElevation.decoration(
+              context,
+              ElevationTier.card,
               borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: borderColor, width: 1),
             ),
             child: Row(
               children: [

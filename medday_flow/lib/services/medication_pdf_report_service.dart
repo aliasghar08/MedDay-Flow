@@ -9,6 +9,8 @@ import 'package:medday_flow/utils/medication_model/frequency_and_dosage.dart';
 import 'package:medday_flow/utils/medication_model/medication_intake.dart';
 import 'package:medday_flow/utils/medication_model/medication_model.dart';
 import 'package:medday_flow/utils/medication_model/medication_schedule_model.dart';
+import 'package:medday_flow/utils/medication_model/symptom_log.dart';
+import 'package:medday_flow/services/watch_vitals_service.dart';
 
 class MedicationPdfReportService {
   /// Generates and previews/prints a clinical PDF report for a given medication
@@ -17,6 +19,9 @@ class MedicationPdfReportService {
     required Medication medication,
     required List<MedicationIntake> history,
     MedicationSchedule? schedule,
+    List<SymptomLog> symptomLogs = const [],
+    WatchVitalsSnapshot? vitalsSnapshot,
+    List<VitalReadingEntry> vitalReadings = const [],
     String? userName,
     String? userEmail,
   }) async {
@@ -25,6 +30,9 @@ class MedicationPdfReportService {
         medication: medication,
         history: history,
         schedule: schedule,
+        symptomLogs: symptomLogs,
+        vitalsSnapshot: vitalsSnapshot,
+        vitalReadings: vitalReadings,
         userName: userName,
         userEmail: userEmail,
       );
@@ -52,6 +60,9 @@ class MedicationPdfReportService {
     required Medication medication,
     required List<MedicationIntake> history,
     MedicationSchedule? schedule,
+    List<SymptomLog> symptomLogs = const [],
+    WatchVitalsSnapshot? vitalsSnapshot,
+    List<VitalReadingEntry> vitalReadings = const [],
     String? userName,
     String? userEmail,
   }) async {
@@ -60,15 +71,28 @@ class MedicationPdfReportService {
       history: history,
       schedule: schedule,
     );
+    final symptomSummary = MedicationAnalyticsService.correlateSymptomsWithIntakes(
+      intakes: history,
+      symptomLogs: symptomLogs,
+    );
 
     final pdf = pw.Document(
       title: '${medication.name} - Medication Adherence & Medical History Report',
       author: 'MedDay Flow',
     );
 
-    final fontRegular = await PdfGoogleFonts.openSansRegular();
-    final fontBold = await PdfGoogleFonts.openSansBold();
-    final fontSemiBold = await PdfGoogleFonts.openSansSemiBold();
+    pw.Font fontRegular;
+    pw.Font fontBold;
+    pw.Font fontSemiBold;
+    try {
+      fontRegular = await PdfGoogleFonts.openSansRegular();
+      fontBold = await PdfGoogleFonts.openSansBold();
+      fontSemiBold = await PdfGoogleFonts.openSansSemiBold();
+    } catch (_) {
+      fontRegular = pw.Font.helvetica();
+      fontBold = pw.Font.helveticaBold();
+      fontSemiBold = pw.Font.helveticaBold();
+    }
 
     final theme = pw.ThemeData.withFont(
       base: fontRegular,
@@ -204,7 +228,37 @@ class MedicationPdfReportService {
                 ),
               ],
             ),
-            pw.SizedBox(height: 24),
+            pw.SizedBox(height: 20),
+
+            // 3b. SYMPTOM & VITALS CORRELATION SUMMARY
+            if (symptomLogs.isNotEmpty) ...[
+              _buildSymptomCorrelationSection(
+                summary: symptomSummary,
+                primaryColor: primaryColor,
+                borderGrey: borderGrey,
+                lightGrey: lightGrey,
+                fontBold: fontBold,
+                fontSemiBold: fontSemiBold,
+                fontRegular: fontRegular,
+              ),
+              pw.SizedBox(height: 20),
+            ],
+
+            // 3c. WATCH-SYNCED BIOMETRIC VITALS & PRE/POST DOSE CORRELATION
+            if (vitalsSnapshot != null || vitalReadings.isNotEmpty) ...[
+              _buildWatchVitalsCorrelationSection(
+                snapshot: vitalsSnapshot,
+                readings: vitalReadings,
+                history: history,
+                primaryColor: primaryColor,
+                borderGrey: borderGrey,
+                lightGrey: lightGrey,
+                fontBold: fontBold,
+                fontSemiBold: fontSemiBold,
+                fontRegular: fontRegular,
+              ),
+              pw.SizedBox(height: 20),
+            ],
 
             // 4. MEDICAL INTAKE HISTORY TABLE
             pw.Text(
@@ -1004,6 +1058,322 @@ class MedicationPdfReportService {
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  static pw.Widget _buildSymptomCorrelationSection({
+    required SymptomCorrelationSummary summary,
+    required PdfColor primaryColor,
+    required PdfColor borderGrey,
+    required PdfColor lightGrey,
+    required pw.Font fontBold,
+    required pw.Font fontSemiBold,
+    required pw.Font fontRegular,
+  }) {
+    final tagEntries = summary.tagCounts.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+
+    final vitalsParts = <String>[];
+    if (summary.averageSystolicBp != null && summary.averageDiastolicBp != null) {
+      vitalsParts.add(
+        'Avg BP: ${summary.averageSystolicBp!.round()}/${summary.averageDiastolicBp!.round()} mmHg',
+      );
+    }
+    if (summary.averageBloodGlucose != null) {
+      vitalsParts.add(
+        'Avg Glucose: ${summary.averageBloodGlucose!.toStringAsFixed(1)} mg/dL',
+      );
+    }
+    if (summary.averageWeight != null) {
+      vitalsParts.add(
+        'Avg Weight: ${summary.averageWeight!.toStringAsFixed(1)}',
+      );
+    }
+
+    return pw.Container(
+      padding: const pw.EdgeInsets.all(12),
+      decoration: pw.BoxDecoration(
+        color: lightGrey,
+        borderRadius: const pw.BorderRadius.all(pw.Radius.circular(8)),
+        border: pw.Border.all(color: borderGrey, width: 1),
+      ),
+      child: pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Text(
+            'Symptom & Vitals Correlation Summary',
+            style: pw.TextStyle(
+              font: fontBold,
+              fontSize: 13,
+              color: primaryColor,
+            ),
+          ),
+          pw.SizedBox(height: 4),
+          pw.Text(
+            '${summary.correlatedCount} of ${summary.totalLogs} logged symptom/vitals check-ins occurred within 90 minutes of a scheduled intake.',
+            style: pw.TextStyle(
+              font: fontRegular,
+              fontSize: 9,
+              color: PdfColors.grey800,
+            ),
+          ),
+          if (tagEntries.isNotEmpty) ...[
+            pw.SizedBox(height: 6),
+            pw.Text(
+              'Reported Post-Dose Tags: ${tagEntries.map((e) => '${e.key} (${e.value})').join(', ')}',
+              style: pw.TextStyle(
+                font: fontSemiBold,
+                fontSize: 9,
+                color: PdfColors.grey900,
+              ),
+            ),
+          ],
+          if (vitalsParts.isNotEmpty) ...[
+            pw.SizedBox(height: 4),
+            pw.Text(
+              vitalsParts.join('  •  '),
+              style: pw.TextStyle(
+                font: fontRegular,
+                fontSize: 9,
+                color: PdfColors.grey800,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  static pw.Widget _buildWatchVitalsCorrelationSection({
+    required WatchVitalsSnapshot? snapshot,
+    required List<VitalReadingEntry> readings,
+    required List<MedicationIntake> history,
+    required PdfColor primaryColor,
+    required PdfColor borderGrey,
+    required PdfColor lightGrey,
+    required pw.Font fontBold,
+    required pw.Font fontSemiBold,
+    required pw.Font fontRegular,
+  }) {
+    final summaryChips = <String>[];
+    if (snapshot != null) {
+      final derived = DerivedVitalsAnalytics.compute(
+        snapshot: snapshot,
+        history: readings,
+      );
+      summaryChips.add('Source: ${snapshot.connectedSourceName}');
+      if (snapshot.systolicBp != null || snapshot.diastolicBp != null) {
+        final pp = snapshot.pulsePressure;
+        final map = snapshot.meanArterialPressure;
+        final hemo = (pp != null && map != null) ? ' • PP $pp / MAP $map' : '';
+        summaryChips.add(
+          'SYS ${snapshot.systolicBp ?? '--'} / DIA ${snapshot.diastolicBp ?? '--'} mmHg (${snapshot.bpCategory.label}$hemo)',
+        );
+      }
+      if (snapshot.latestHeartRate != null) {
+        final rppPart = derived.ratePressureProduct != null
+            ? ' • RPP ${derived.ratePressureProduct}'
+            : '';
+        summaryChips.add(
+          'Heart Rate: ${snapshot.latestHeartRate!.round()} BPM$rppPart',
+        );
+      }
+      if (snapshot.hrvMs != null && derived.stressLoadScore != null) {
+        summaryChips.add(
+          'HRV: ${snapshot.hrvMs!.round()} ms • Stress Load: ${derived.stressLoadScore}/100 (${derived.stressCategory.label})',
+        );
+      }
+      if (snapshot.steps > 0) {
+        summaryChips.add('Steps: ${snapshot.steps}');
+      }
+      if (snapshot.spo2Percent != null) {
+        summaryChips.add('SpO2: ${snapshot.spo2Percent!.toStringAsFixed(1)}%');
+      }
+    }
+
+    // Pre-index taken intakes by logicalDate for O(N + M) correlation
+    final intakesByDay = <DateTime, List<MedicationIntake>>{};
+    for (final intake in history) {
+      if (intake.status == IntakeStatus.taken && intake.actualTime != null) {
+        final dayKey = MedicationIntake.getLogicalDate(intake.actualTime!);
+        intakesByDay.putIfAbsent(dayKey, () => []).add(intake);
+      }
+    }
+
+    // Pre-index readings by logicalDate for O(N + M) lookup
+    final readingsByDay = <DateTime, List<VitalReadingEntry>>{};
+    for (final reading in readings) {
+      final dayKey = MedicationIntake.getLogicalDate(reading.recordedAt);
+      readingsByDay.putIfAbsent(dayKey, () => []).add(reading);
+    }
+
+    final bpTableRows = <pw.TableRow>[];
+    final hrLines = <String>[];
+
+    for (final entry in readingsByDay.entries) {
+      if (bpTableRows.length >= 8 && hrLines.length >= 5) break;
+      final dayIntakes = intakesByDay[entry.key] ?? const [];
+      final dayBpReadings = entry.value
+          .where((r) =>
+              r.type == VitalMetricType.bloodPressure &&
+              (r.systolicBp != null || r.diastolicBp != null))
+          .toList()
+        ..sort((a, b) => a.recordedAt.compareTo(b.recordedAt));
+
+      VitalReadingEntry? baselineBpForDay;
+      for (final r in dayBpReadings) {
+        if (r.systolicBp != null && r.diastolicBp != null) {
+          baselineBpForDay = r;
+          break;
+        }
+      }
+
+      for (final reading in entry.value) {
+        String timingLabel = 'Baseline';
+        for (final intake in dayIntakes) {
+          final diffMins =
+              reading.recordedAt.difference(intake.actualTime!).inMinutes;
+          if (diffMins >= -90 && diffMins < 0) {
+            timingLabel = 'Pre-dose (${diffMins.abs()}m)';
+            break;
+          } else if (diffMins >= 0 && diffMins <= 90) {
+            timingLabel = 'Post-dose (+${diffMins}m)';
+            break;
+          }
+        }
+        final ts = DateFormat('MMM d, h:mm a').format(reading.recordedAt);
+        if (reading.type == VitalMetricType.bloodPressure &&
+            (reading.systolicBp != null || reading.diastolicBp != null)) {
+          if (bpTableRows.length < 8) {
+            String deltaLabel = timingLabel;
+            if (baselineBpForDay != null &&
+                baselineBpForDay.id != reading.id &&
+                reading.systolicBp != null &&
+                reading.diastolicBp != null &&
+                baselineBpForDay.systolicBp != null &&
+                baselineBpForDay.diastolicBp != null) {
+              final dSys = reading.systolicBp! - baselineBpForDay.systolicBp!;
+              final dDia = reading.diastolicBp! - baselineBpForDay.diastolicBp!;
+              final sysSign = dSys >= 0 ? '+$dSys' : '$dSys';
+              final diaSign = dDia >= 0 ? '+$dDia' : '$dDia';
+              deltaLabel = '$timingLabel ($sysSign / $diaSign)';
+            }
+            final pp = reading.pulsePressure;
+            bpTableRows.add(
+              pw.TableRow(
+                children: [
+                  _pdfCell(ts, fontRegular),
+                  _pdfCell(
+                    reading.systolicBp != null ? '${reading.systolicBp}' : '--',
+                    fontSemiBold,
+                  ),
+                  _pdfCell(
+                    reading.diastolicBp != null ? '${reading.diastolicBp}' : '--',
+                    fontSemiBold,
+                  ),
+                  _pdfCell(pp != null ? '$pp' : '--', fontRegular),
+                  _pdfCell(deltaLabel, fontRegular),
+                ],
+              ),
+            );
+          }
+        } else if (reading.type == VitalMetricType.heartRate &&
+            reading.heartRateBpm != null &&
+            hrLines.length < 5) {
+          hrLines.add(
+            '$ts • HR ${reading.heartRateBpm!.round()} BPM • $timingLabel (${reading.source})',
+          );
+        }
+      }
+    }
+
+    return pw.Container(
+      padding: const pw.EdgeInsets.all(12),
+      decoration: pw.BoxDecoration(
+        color: lightGrey,
+        borderRadius: const pw.BorderRadius.all(pw.Radius.circular(8)),
+        border: pw.Border.all(color: borderGrey),
+      ),
+      child: pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Text(
+            'Watch & Biometric Vitals Correlation',
+            style: pw.TextStyle(
+              font: fontBold,
+              fontSize: 12,
+              color: primaryColor,
+            ),
+          ),
+          if (summaryChips.isNotEmpty) ...[
+            pw.SizedBox(height: 5),
+            pw.Text(
+              summaryChips.join('  •  '),
+              style: pw.TextStyle(
+                font: fontSemiBold,
+                fontSize: 9,
+                color: PdfColors.grey800,
+              ),
+            ),
+          ],
+          if (bpTableRows.isNotEmpty) ...[
+            pw.SizedBox(height: 8),
+            pw.Table(
+              border: pw.TableBorder.all(color: borderGrey, width: 0.5),
+              columnWidths: const {
+                0: pw.FlexColumnWidth(2.1),
+                1: pw.FlexColumnWidth(1.3),
+                2: pw.FlexColumnWidth(1.3),
+                3: pw.FlexColumnWidth(1.3),
+                4: pw.FlexColumnWidth(2.6),
+              },
+              children: [
+                pw.TableRow(
+                  decoration: const pw.BoxDecoration(color: PdfColors.grey200),
+                  children: [
+                    _pdfCell('Date / Time', fontBold),
+                    _pdfCell('Systolic (mmHg)', fontBold),
+                    _pdfCell('Diastolic (mmHg)', fontBold),
+                    _pdfCell('Pulse Pressure', fontBold),
+                    _pdfCell('Pre/Post-Dose SYS & DIA Change', fontBold),
+                  ],
+                ),
+                ...bpTableRows,
+              ],
+            ),
+          ],
+          if (hrLines.isNotEmpty) ...[
+            pw.SizedBox(height: 6),
+            ...hrLines.map(
+              (line) => pw.Padding(
+                padding: const pw.EdgeInsets.only(bottom: 2),
+                child: pw.Text(
+                  '• $line',
+                  style: pw.TextStyle(
+                    font: fontRegular,
+                    fontSize: 8.5,
+                    color: PdfColors.grey800,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  static pw.Widget _pdfCell(String text, pw.Font font) {
+    return pw.Padding(
+      padding: const pw.EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+      child: pw.Text(
+        text,
+        style: pw.TextStyle(
+          font: font,
+          fontSize: 8,
+          color: PdfColors.grey900,
+        ),
       ),
     );
   }

@@ -6,6 +6,16 @@
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>es</string>
+		<string>fr</string>
+		<string>de</string>
+		<string>ar</string>
+		<string>ur</string>
+		<string>hi</string>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>MedDay Flow</string>
 	<key>CFBundleExecutable</key>
@@ -125,6 +135,20 @@
 		<string>remote-notification</string>
 		<string>fetch</string>
 	</array>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>MedDay Flow uses the microphone for on-device voice task dictation.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>MedDay Flow uses on-device speech recognition to turn spoken reminders into scheduled tasks.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>MedDay Flow uses the camera to scan prescription bottle labels and blister packs on-device.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>MedDay Flow accesses your photo library to scan prescription bottle labels and blister packs on-device.</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>MedDay Flow reads your Steps, Heart Rate, Blood Pressure, Blood Oxygen (SpO2), Active Energy, and Sleep from Apple Watch and connected smartwatches (such as CO-FIT and Da Fit) to display your daily Watch &amp; Vitals dashboard and correlate vitals with your schedule.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>MedDay Flow saves your manually logged Blood Pressure and Heart Rate readings to Apple Health so your watch and health records stay in sync.</string>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UISupportedInterfaceOrientations</key>

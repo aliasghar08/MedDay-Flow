@@ -22,6 +22,10 @@ class MedicationSchedule {
   final int triggerOffsetMinutes;
   final List<TaperingStep>? taperingSteps;
 
+  // Smart PRN ("As-Needed") Guardrails
+  final double? minHoursBetweenDoses;
+  final double? maxDailyDoseAmount;
+
   MedicationSchedule({
     String? scheduleId,
     required this.medication,
@@ -38,6 +42,8 @@ class MedicationSchedule {
     this.linkedTaskTitle,
     this.triggerOffsetMinutes = 0,
     this.taperingSteps,
+    this.minHoursBetweenDoses,
+    this.maxDailyDoseAmount,
   })  : scheduleId =
             scheduleId ?? 'sched_${DateTime.now().millisecondsSinceEpoch}',
         createdAt = createdAt ?? DateTime.now();
@@ -82,6 +88,9 @@ class MedicationSchedule {
     String? linkedTaskTitle,
     int? triggerOffsetMinutes,
     List<TaperingStep>? taperingSteps,
+    double? minHoursBetweenDoses,
+    double? maxDailyDoseAmount,
+    bool clearPrnGuardrails = false,
   }) {
     return MedicationSchedule(
       scheduleId: scheduleId ?? this.scheduleId,
@@ -100,6 +109,12 @@ class MedicationSchedule {
       linkedTaskTitle: linkedTaskTitle ?? this.linkedTaskTitle,
       triggerOffsetMinutes: triggerOffsetMinutes ?? this.triggerOffsetMinutes,
       taperingSteps: taperingSteps ?? this.taperingSteps,
+      minHoursBetweenDoses: clearPrnGuardrails
+          ? null
+          : (minHoursBetweenDoses ?? this.minHoursBetweenDoses),
+      maxDailyDoseAmount: clearPrnGuardrails
+          ? null
+          : (maxDailyDoseAmount ?? this.maxDailyDoseAmount),
     );
   }
 
@@ -230,6 +245,9 @@ class MedicationSchedule {
       'linkedTaskTitle': linkedTaskTitle,
       'triggerOffsetMinutes': triggerOffsetMinutes,
       'taperingSteps': taperingSteps?.map((s) => s.toMap()).toList(),
+      if (minHoursBetweenDoses != null)
+        'minHoursBetweenDoses': minHoursBetweenDoses,
+      if (maxDailyDoseAmount != null) 'maxDailyDoseAmount': maxDailyDoseAmount,
     };
   }
 
@@ -329,6 +347,9 @@ class MedicationSchedule {
       linkedTaskTitle: map['linkedTaskTitle'] as String?,
       triggerOffsetMinutes: (map['triggerOffsetMinutes'] as num?)?.toInt() ?? 0,
       taperingSteps: parseTaperingSteps(map['taperingSteps']),
+      minHoursBetweenDoses:
+          (map['minHoursBetweenDoses'] as num?)?.toDouble(),
+      maxDailyDoseAmount: (map['maxDailyDoseAmount'] as num?)?.toDouble(),
     );
   }
 
@@ -340,4 +361,148 @@ class MedicationSchedule {
 
   @override
   int get hashCode => scheduleId.hashCode;
+}
+
+/// Classifies an edit to an existing [Medication] + [MedicationSchedule] into
+/// two independent propagation scopes:
+/// - [hasIntrinsicMedicineChanges]: identity/appearance/instructions that
+///   propagate globally and automatically across all historical & future logs.
+/// - [hasTimingOrDosageChanges]: schedule timing/dosage/tapering changes that
+///   immediately update today's upcoming & future doses, and optionally prompt
+///   whether to update today's previous doses.
+class MedicationEditDiff {
+  final bool hasIntrinsicMedicineChanges;
+  final bool hasTimingOrDosageChanges;
+  final bool hasDosageChange;
+  final bool hasTimeChange;
+
+  const MedicationEditDiff({
+    required this.hasIntrinsicMedicineChanges,
+    required this.hasTimingOrDosageChanges,
+    this.hasDosageChange = false,
+    this.hasTimeChange = false,
+  });
+
+  bool get hasAnyChange =>
+      hasIntrinsicMedicineChanges || hasTimingOrDosageChanges;
+
+  factory MedicationEditDiff.compare({
+    required Medication oldMedication,
+    required Medication newMedication,
+    required MedicationSchedule oldSchedule,
+    required MedicationSchedule newSchedule,
+  }) {
+    final bool intrinsicChanged =
+        oldMedication.name.trim() != newMedication.name.trim() ||
+        (oldMedication.formula ?? '').trim() !=
+            (newMedication.formula ?? '').trim() ||
+        (oldMedication.medicationClass ?? '').trim() !=
+            (newMedication.medicationClass ?? '').trim() ||
+        oldMedication.shape != newMedication.shape ||
+        oldMedication.color.toUpperCase() != newMedication.color.toUpperCase() ||
+        (oldMedication.secondaryColor ?? '').toUpperCase() !=
+            (newMedication.secondaryColor ?? '').toUpperCase() ||
+        (oldMedication.description ?? '').trim() !=
+            (newMedication.description ?? '').trim() ||
+        (oldSchedule.instructions ?? '').trim() !=
+            (newSchedule.instructions ?? '').trim() ||
+        (oldMedication.pharmacyName ?? '').trim() !=
+            (newMedication.pharmacyName ?? '').trim() ||
+        (oldMedication.rxNumber ?? '').trim() !=
+            (newMedication.rxNumber ?? '').trim() ||
+        (oldMedication.pharmacyPhone ?? '').trim() !=
+            (newMedication.pharmacyPhone ?? '').trim() ||
+        oldMedication.icon != newMedication.icon ||
+        !_sameDay(
+          oldMedication.prescriptionExpiryDate,
+          newMedication.prescriptionExpiryDate,
+        );
+
+    final bool dosageChanged =
+        (oldMedication.dosage - newMedication.dosage).abs() > 1e-6 ||
+        oldMedication.unit != newMedication.unit;
+
+    final bool timesChanged =
+        !_sameTimes(oldSchedule.timesPerDay, newSchedule.timesPerDay);
+
+    final bool scheduleChanged =
+        dosageChanged ||
+        timesChanged ||
+        oldSchedule.frequency != newSchedule.frequency ||
+        !_sameIntSet(oldSchedule.daysOfWeek, newSchedule.daysOfWeek) ||
+        !_sameDateList(oldSchedule.specificDates, newSchedule.specificDates) ||
+        !_sameTaperingSteps(
+          oldSchedule.taperingSteps,
+          newSchedule.taperingSteps,
+        ) ||
+        (oldSchedule.linkedTaskId ?? oldMedication.linkedTaskId ?? '') !=
+            (newSchedule.linkedTaskId ?? newMedication.linkedTaskId ?? '') ||
+        oldSchedule.triggerOffsetMinutes != newSchedule.triggerOffsetMinutes ||
+        oldMedication.triggerOffsetMinutes !=
+            newMedication.triggerOffsetMinutes ||
+        !_sameDay(oldSchedule.startDate, newSchedule.startDate) ||
+        !_sameDay(oldSchedule.endDate, newSchedule.endDate) ||
+        oldSchedule.reminderMinutesBefore !=
+            newSchedule.reminderMinutesBefore ||
+        oldSchedule.minHoursBetweenDoses != newSchedule.minHoursBetweenDoses ||
+        oldSchedule.maxDailyDoseAmount != newSchedule.maxDailyDoseAmount;
+
+    return MedicationEditDiff(
+      hasIntrinsicMedicineChanges: intrinsicChanged,
+      hasTimingOrDosageChanges: scheduleChanged,
+      hasDosageChange: dosageChanged,
+      hasTimeChange: timesChanged,
+    );
+  }
+
+  static bool _sameDay(DateTime? a, DateTime? b) {
+    if (a == null && b == null) return true;
+    if (a == null || b == null) return false;
+    return a.year == b.year && a.month == b.month && a.day == b.day;
+  }
+
+  static bool _sameTimes(List<TimeOfDay> a, List<TimeOfDay> b) {
+    if (a.length != b.length) return false;
+    final aMins = a.map((t) => t.hour * 60 + t.minute).toList()..sort();
+    final bMins = b.map((t) => t.hour * 60 + t.minute).toList()..sort();
+    for (int i = 0; i < aMins.length; i++) {
+      if (aMins[i] != bMins[i]) return false;
+    }
+    return true;
+  }
+
+  static bool _sameIntSet(List<int> a, List<int> b) {
+    final sa = a.toSet();
+    final sb = b.toSet();
+    return sa.length == sb.length && sa.containsAll(sb);
+  }
+
+  static bool _sameDateList(List<DateTime> a, List<DateTime> b) {
+    if (a.length != b.length) return false;
+    final normA = a.map((d) => DateTime(d.year, d.month, d.day)).toSet();
+    final normB = b.map((d) => DateTime(d.year, d.month, d.day)).toSet();
+    return normA.length == normB.length && normA.containsAll(normB);
+  }
+
+  static bool _sameTaperingSteps(
+    List<TaperingStep>? a,
+    List<TaperingStep>? b,
+  ) {
+    final listA = a ?? const <TaperingStep>[];
+    final listB = b ?? const <TaperingStep>[];
+    if (listA.length != listB.length) return false;
+    for (int i = 0; i < listA.length; i++) {
+      final sa = listA[i];
+      final sb = listB[i];
+      if (sa.stepNumber != sb.stepNumber ||
+          !_sameDay(sa.startDate, sb.startDate) ||
+          !_sameDay(sa.endDate, sb.endDate) ||
+          (sa.dosageAmount - sb.dosageAmount).abs() > 1e-6 ||
+          sa.dosesPerDay != sb.dosesPerDay ||
+          sa.label != sb.label) {
+        return false;
+      }
+    }
+    return true;
+  }
 }

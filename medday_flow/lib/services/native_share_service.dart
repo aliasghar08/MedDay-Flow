@@ -19,4 +19,18 @@ class NativeShareService {
       } catch (_) {}
     }
   }
+
+  /// Opens a URI (such as `tel:...`) via native platform handler.
+  static Future<bool> openUrl(String url) async {
+    if (url.isEmpty) return false;
+    if (Platform.isAndroid || Platform.isIOS) {
+      try {
+        final ok = await _channel.invokeMethod<bool>('openUrl', {'url': url});
+        return ok ?? false;
+      } catch (_) {
+        return false;
+      }
+    }
+    return false;
+  }
 }

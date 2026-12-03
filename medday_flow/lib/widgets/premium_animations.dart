@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:medday_flow/widgets/app_elevation.dart';
 
 /// Pure-Flutter staggered entrance animation and micro-interaction toolkit.
 /// Built with zero third-party packages for buttery-smooth 60/120 FPS transitions.
@@ -216,16 +217,22 @@ class TactilePressScale extends StatefulWidget {
   final Duration duration;
   final bool enableHaptic;
   final HitTestBehavior behavior;
+  final ElevationTier? elevationTier;
+  final Color? accentColor;
+  final BorderRadius? borderRadius;
 
   const TactilePressScale({
     super.key,
     required this.child,
     this.onTap,
     this.onLongPress,
-    this.targetScale = 0.97,
+    this.targetScale = 0.975,
     this.duration = const Duration(milliseconds: 110),
     this.enableHaptic = true,
     this.behavior = HitTestBehavior.opaque,
+    this.elevationTier,
+    this.accentColor,
+    this.borderRadius,
   });
 
   @override
@@ -252,7 +259,7 @@ class _TactilePressScaleState extends State<TactilePressScale>
       end: widget.targetScale,
     ).animate(CurvedAnimation(
       parent: _controller,
-      curve: Curves.easeInOutCubic,
+      curve: Curves.easeOutCubic,
     ));
   }
 
@@ -289,7 +296,24 @@ class _TactilePressScaleState extends State<TactilePressScale>
       onLongPress: widget.onLongPress,
       child: ScaleTransition(
         scale: _scaleAnimation,
-        child: widget.child,
+        child: widget.elevationTier == null
+            ? widget.child
+            : AnimatedBuilder(
+                animation: _controller,
+                builder: (context, child) {
+                  return Container(
+                    decoration: AppElevation.decoration(
+                      context,
+                      widget.elevationTier!,
+                      borderRadius: widget.borderRadius,
+                      accentColor: widget.accentColor,
+                      pressProgress: _controller.value,
+                    ),
+                    child: child,
+                  );
+                },
+                child: widget.child,
+              ),
       ),
     );
   }

@@ -130,7 +130,66 @@ bool _shouldSkipResetDueToRecentCompletion(DateTime? completedAt, DateTime now) 
          completedAtLocal.year == nowLocal.year;
 }
 
+/// Computes a habit's current streak in days, automatically applying up to
+/// 1 rest/freeze day per ISO week so a single missed day preserves the streak.
+({int streak, bool usedFreezeThisWeek, String? freezeWeekIso})
+    computeHabitStreakWithFreeze(
+  Task task, {
+  DateTime? now,
+}) {
+  final ref = (now ?? DateTime.now()).toLocal();
+  final today = DateTime(ref.year, ref.month, ref.day);
+  final currentWeek = Task.isoWeekKey(today);
+
+  final Set<DateTime> completedDays = {};
+  for (final s in task.completionStamps) {
+    final l = s.toLocal();
+    completedDays.add(DateTime(l.year, l.month, l.day));
+  }
+  if (task.isCompleted && task.completedAt != null) {
+    final l = task.completedAt!.toLocal();
+    completedDays.add(DateTime(l.year, l.month, l.day));
+  }
+
+  int streak = 0;
+  final Set<String> frozenWeeks = {};
+  if (task.streakFreezeUsedWeekIso != null &&
+      task.streakFreezeUsedWeekIso!.isNotEmpty) {
+    frozenWeeks.add(task.streakFreezeUsedWeekIso!);
+  }
+
+  // Start checking from today (or yesterday if today isn't completed yet)
+  DateTime cursor = completedDays.contains(today)
+      ? today
+      : today.subtract(const Duration(days: 1));
+
+  while (true) {
+    if (completedDays.contains(cursor)) {
+      streak++;
+      cursor = cursor.subtract(const Duration(days: 1));
+      continue;
+    }
+    final weekKey = Task.isoWeekKey(cursor);
+    // Allow 1 automatic freeze day per ISO week if there is an earlier completion
+    final hasEarlierCompletion =
+        completedDays.any((d) => d.isBefore(cursor));
+    if (hasEarlierCompletion && !frozenWeeks.contains(weekKey)) {
+      frozenWeeks.add(weekKey);
+      cursor = cursor.subtract(const Duration(days: 1));
+      continue;
+    }
+    break;
+  }
+
+  return (
+    streak: streak,
+    usedFreezeThisWeek: frozenWeeks.contains(currentWeek),
+    freezeWeekIso: frozenWeeks.contains(currentWeek) ? currentWeek : null,
+  );
+}
+
 Map<String, dynamic> _prepareResetUpdates(Task task) {
+  final now = DateTime.now();
   final updates = <String, dynamic>{
     'isCompleted': false,
     'completedAt': null,
@@ -142,6 +201,14 @@ Map<String, dynamic> _prepareResetUpdates(Task task) {
       !task.completionStamps.any((ts) => ts.isAtSameMomentAs(task.completedAt!))) {
     final updatedStamps = [...task.completionStamps, task.completedAt!];
     updates['completionStamps'] = updatedStamps.map((dt) => dt.toIso8601String()).toList();
+  }
+
+  // Record 1-day/week automatic streak freeze if triggered
+  final streakResult = computeHabitStreakWithFreeze(task, now: now);
+  if (streakResult.usedFreezeThisWeek &&
+      streakResult.freezeWeekIso != null &&
+      task.streakFreezeUsedWeekIso != streakResult.freezeWeekIso) {
+    updates['streakFreezeUsedWeekIso'] = streakResult.freezeWeekIso;
   }
 
   return updates;

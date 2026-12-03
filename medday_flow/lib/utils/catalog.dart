@@ -26,6 +26,41 @@ class TaskEdit {
   }
 }
 
+class TaskSubtask {
+  final String id;
+  final String title;
+  final bool isCompleted;
+
+  const TaskSubtask({
+    required this.id,
+    required this.title,
+    this.isCompleted = false,
+  });
+
+  TaskSubtask copyWith({String? id, String? title, bool? isCompleted}) {
+    return TaskSubtask(
+      id: id ?? this.id,
+      title: title ?? this.title,
+      isCompleted: isCompleted ?? this.isCompleted,
+    );
+  }
+
+  factory TaskSubtask.fromMap(Map<String, dynamic> map) {
+    return TaskSubtask(
+      id: (map['id'] as String?) ??
+          'sub_${DateTime.now().microsecondsSinceEpoch}',
+      title: (map['title'] as String?) ?? '',
+      isCompleted: map['isCompleted'] == true,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'title': title,
+        'isCompleted': isCompleted,
+      };
+}
+
 class Task {
   String? docId;
   String title;
@@ -48,6 +83,25 @@ class Task {
   String? linkedMedicationId;
   String? linkedMedicationName;
 
+  // Phase 3 Task System extensions (null-safe & backward-compatible)
+  int? estimatedMinutes;
+  int? scheduledTimeMinutes;
+  int rolloverCount;
+  bool isSequential;
+  int? weeklyTargetCount;
+  String? streakFreezeUsedWeekIso;
+  String? priority; // 'high', 'medium', 'low'
+  String? categoryTag; // e.g. 'work', 'personal', 'study'
+  List<TaskSubtask> subtasks;
+  String? blockedByTaskId;
+  int sortOrder;
+
+  // Multi-notification & rich alert extensions (backward-compatible)
+  List<String> notificationTimeSlots; // sorted unique "HH:mm" 24h strings
+  List<int> notificationDays; // 1 = Mon .. 7 = Sun
+  int reminderLeadMinutes; // 0, 10, 15, 30, 60
+  bool isHighUrgencyAlert;
+
   Task({
     this.docId,
     required this.title,
@@ -67,10 +121,248 @@ class Task {
     this.selectedDays,
     this.linkedMedicationId,
     this.linkedMedicationName,
+    this.estimatedMinutes,
+    this.scheduledTimeMinutes,
+    this.rolloverCount = 0,
+    this.isSequential = false,
+    this.weeklyTargetCount,
+    this.streakFreezeUsedWeekIso,
+    this.priority,
+    this.categoryTag,
+    List<TaskSubtask>? subtasks,
+    this.blockedByTaskId,
+    this.sortOrder = 0,
+    List<String>? notificationTimeSlots,
+    List<int>? notificationDays,
+    this.reminderLeadMinutes = 0,
+    this.isHighUrgencyAlert = false,
   }) : createdAt = createdAt ?? DateTime.now(),
        editHistory = editHistory ?? [],
        notificationTimes = notificationTimes ?? [],
-       completionStamps = completionStamps ?? [];
+       completionStamps = completionStamps ?? [],
+       subtasks = subtasks ?? [],
+       notificationTimeSlots = _hydrateNotificationTimeSlots(
+         explicitSlots: notificationTimeSlots,
+         notificationTimes: notificationTimes,
+         recurrenceTime: notificationRecurrenceTime,
+         scheduledTimeMinutes: scheduledTimeMinutes,
+       ),
+       notificationDays = _hydrateNotificationDays(
+         explicitDays: notificationDays,
+         selectedDays: selectedDays,
+       ) {
+    _syncLegacyFieldsFromSlots();
+  }
+
+  static String formatHhMm(int hour, int minute) {
+    final h = hour.clamp(0, 23).toString().padLeft(2, '0');
+    final m = minute.clamp(0, 59).toString().padLeft(2, '0');
+    return '$h:$m';
+  }
+
+  static TimeOfDay? parseHhMm(String hhMm) {
+    final parts = hhMm.trim().split(':');
+    if (parts.length != 2) return null;
+    final h = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    if (h == null || m == null || h < 0 || h > 23 || m < 0 || m > 59) {
+      return null;
+    }
+    return TimeOfDay(hour: h, minute: m);
+  }
+
+  static List<String> _normalizeSlots(Iterable<String> raw) {
+    final unique = <String>{};
+    for (final s in raw) {
+      final parsed = parseHhMm(s);
+      if (parsed != null) {
+        unique.add(formatHhMm(parsed.hour, parsed.minute));
+      }
+    }
+    final list = unique.toList()..sort();
+    return list;
+  }
+
+  static List<String> _hydrateNotificationTimeSlots({
+    List<String>? explicitSlots,
+    List<DateTime>? notificationTimes,
+    Map<String, int>? recurrenceTime,
+    int? scheduledTimeMinutes,
+  }) {
+    if (explicitSlots != null && explicitSlots.isNotEmpty) {
+      return _normalizeSlots(explicitSlots);
+    }
+    final derived = <String>[];
+    if (notificationTimes != null && notificationTimes.isNotEmpty) {
+      for (final dt in notificationTimes) {
+        final local = dt.toLocal();
+        derived.add(formatHhMm(local.hour, local.minute));
+      }
+    } else if (recurrenceTime != null &&
+        recurrenceTime.containsKey('hour') &&
+        recurrenceTime.containsKey('minute')) {
+      derived.add(
+        formatHhMm(recurrenceTime['hour'] ?? 9, recurrenceTime['minute'] ?? 0),
+      );
+    } else if (scheduledTimeMinutes != null && scheduledTimeMinutes >= 0) {
+      derived.add(
+        formatHhMm(scheduledTimeMinutes ~/ 60, scheduledTimeMinutes % 60),
+      );
+    }
+    return _normalizeSlots(derived);
+  }
+
+  static List<int> _hydrateNotificationDays({
+    List<int>? explicitDays,
+    Map<String, bool>? selectedDays,
+  }) {
+    if (explicitDays != null && explicitDays.isNotEmpty) {
+      final clean = explicitDays.where((d) => d >= 1 && d <= 7).toSet().toList()
+        ..sort();
+      return clean;
+    }
+    if (selectedDays == null || selectedDays.isEmpty) return [];
+    const nameToDay = {
+      'mon': 1,
+      'monday': 1,
+      'tue': 2,
+      'tuesday': 2,
+      'wed': 3,
+      'wednesday': 3,
+      'thu': 4,
+      'thursday': 4,
+      'fri': 5,
+      'friday': 5,
+      'sat': 6,
+      'saturday': 6,
+      'sun': 7,
+      'sunday': 7,
+    };
+    final out = <int>{};
+    selectedDays.forEach((key, active) {
+      if (!active) return;
+      final asInt = int.tryParse(key.trim());
+      if (asInt != null && asInt >= 1 && asInt <= 7) {
+        out.add(asInt);
+      } else {
+        final mapped = nameToDay[key.trim().toLowerCase()];
+        if (mapped != null) out.add(mapped);
+      }
+    });
+    return out.toList()..sort();
+  }
+
+  void _syncLegacyFieldsFromSlots() {
+    notificationTimeSlots = _normalizeSlots(notificationTimeSlots);
+    if (notificationTimeSlots.isNotEmpty) {
+      final first = parseHhMm(notificationTimeSlots.first);
+      if (first != null) {
+        notificationRecurrenceTime ??= {
+          'hour': first.hour,
+          'minute': first.minute,
+        };
+        scheduledTimeMinutes ??= first.hour * 60 + first.minute;
+      }
+      if (notificationTimes.isEmpty) {
+        final base = (date ?? DateTime.now()).toLocal();
+        notificationTimes = notificationTimeSlots.map((slot) {
+          final tod = parseHhMm(slot) ?? const TimeOfDay(hour: 9, minute: 0);
+          return DateTime(base.year, base.month, base.day, tod.hour, tod.minute);
+        }).toList();
+      }
+    }
+  }
+
+  List<String> get sortedNotificationTimeSlots =>
+      _normalizeSlots(notificationTimeSlots);
+
+  void addNotificationTime(String hhMm) {
+    final parsed = parseHhMm(hhMm);
+    if (parsed == null) return;
+    final normalized = formatHhMm(parsed.hour, parsed.minute);
+    notificationTimeSlots = _normalizeSlots([...notificationTimeSlots, normalized]);
+    final base = (date ?? DateTime.now()).toLocal();
+    notificationTimes = notificationTimeSlots.map((slot) {
+      final tod = parseHhMm(slot)!;
+      return DateTime(base.year, base.month, base.day, tod.hour, tod.minute);
+    }).toList();
+    final first = parseHhMm(notificationTimeSlots.first)!;
+    notificationRecurrenceTime = {'hour': first.hour, 'minute': first.minute};
+    scheduledTimeMinutes ??= first.hour * 60 + first.minute;
+  }
+
+  void removeNotificationTime(String hhMm) {
+    final parsed = parseHhMm(hhMm);
+    final normalized =
+        parsed != null ? formatHhMm(parsed.hour, parsed.minute) : hhMm.trim();
+    notificationTimeSlots =
+        notificationTimeSlots.where((s) => s != normalized).toList();
+    final base = (date ?? DateTime.now()).toLocal();
+    notificationTimes = notificationTimeSlots.map((slot) {
+      final tod = parseHhMm(slot)!;
+      return DateTime(base.year, base.month, base.day, tod.hour, tod.minute);
+    }).toList();
+    if (notificationTimeSlots.isNotEmpty) {
+      final first = parseHhMm(notificationTimeSlots.first)!;
+      notificationRecurrenceTime = {'hour': first.hour, 'minute': first.minute};
+    } else {
+      notificationRecurrenceTime = null;
+    }
+  }
+
+  String formattedNotificationSummary(BuildContext context) {
+    final slots = sortedNotificationTimeSlots;
+    if (slots.isEmpty) return 'Off';
+    final localizations = MaterialLocalizations.of(context);
+    final formattedTimes = slots.map((slot) {
+      final tod = parseHhMm(slot);
+      if (tod == null) return slot;
+      return localizations.formatTimeOfDay(tod);
+    }).join(', ');
+    final rec = safeNotificationRecurrence;
+    final prefix = rec == 'daily'
+        ? 'Daily'
+        : rec == 'weekdays'
+            ? 'Weekdays'
+            : rec == 'custom'
+                ? 'Custom days'
+                : 'Once';
+    final leadSuffix =
+        reminderLeadMinutes > 0 ? ' (${reminderLeadMinutes}m early)' : '';
+    return '$prefix at $formattedTimes$leadSuffix';
+  }
+
+  /// Returns an ISO week identifier (e.g., `2026-W49`) for streak-freeze & weekly habit tracking.
+  static String isoWeekKey(DateTime date) {
+    final local = DateTime(date.year, date.month, date.day);
+    final thursday = local.add(Duration(days: DateTime.thursday - local.weekday));
+    final firstJan = DateTime(thursday.year, 1, 1);
+    final weekNumber = ((thursday.difference(firstJan).inDays) / 7).floor() + 1;
+    return '${thursday.year}-W${weekNumber.toString().padLeft(2, '0')}';
+  }
+
+  /// Counts distinct days completed during the ISO week of [reference].
+  int weeklyCompletionsCount([DateTime? reference]) {
+    final ref = reference ?? DateTime.now();
+    final targetWeek = isoWeekKey(ref);
+    final Set<String> days = {};
+    for (final stamp in completionStamps) {
+      final local = stamp.toLocal();
+      if (isoWeekKey(local) == targetWeek) {
+        days.add('${local.year}-${local.month}-${local.day}');
+      }
+    }
+    if (isCompleted && completedAt != null) {
+      final local = completedAt!.toLocal();
+      if (isoWeekKey(local) == targetWeek) {
+        days.add('${local.year}-${local.month}-${local.day}');
+      }
+    }
+    return days.length;
+  }
+
+  bool get isWeeklyTargetHabit =>
+      weeklyTargetCount != null && weeklyTargetCount! > 0;
 
   // ✅ ADDED: Safe getter for notificationRecurrence with default
   String get safeNotificationRecurrence {
@@ -142,6 +434,51 @@ class Task {
     if (linkedMedicationName != null) {
       data['linkedMedicationName'] = linkedMedicationName;
     }
+    if (estimatedMinutes != null) {
+      data['estimatedMinutes'] = estimatedMinutes;
+    }
+    if (scheduledTimeMinutes != null) {
+      data['scheduledTimeMinutes'] = scheduledTimeMinutes;
+    }
+    if (rolloverCount > 0) {
+      data['rolloverCount'] = rolloverCount;
+    }
+    if (isSequential) {
+      data['isSequential'] = isSequential;
+    }
+    if (weeklyTargetCount != null) {
+      data['weeklyTargetCount'] = weeklyTargetCount;
+    }
+    if (streakFreezeUsedWeekIso != null) {
+      data['streakFreezeUsedWeekIso'] = streakFreezeUsedWeekIso;
+    }
+    if (priority != null) {
+      data['priority'] = priority;
+    }
+    if (categoryTag != null) {
+      data['categoryTag'] = categoryTag;
+    }
+    if (subtasks.isNotEmpty) {
+      data['subtasks'] = subtasks.map((s) => s.toMap()).toList();
+    }
+    if (blockedByTaskId != null && blockedByTaskId!.isNotEmpty) {
+      data['blockedByTaskId'] = blockedByTaskId;
+    }
+    if (sortOrder != 0) {
+      data['sortOrder'] = sortOrder;
+    }
+    if (notificationTimeSlots.isNotEmpty) {
+      data['notificationTimeSlots'] = sortedNotificationTimeSlots;
+    }
+    if (notificationDays.isNotEmpty) {
+      data['notificationDays'] = notificationDays;
+    }
+    if (reminderLeadMinutes > 0) {
+      data['reminderLeadMinutes'] = reminderLeadMinutes;
+    }
+    if (isHighUrgencyAlert) {
+      data['isHighUrgencyAlert'] = isHighUrgencyAlert;
+    }
 
     return data;
   }
@@ -167,6 +504,22 @@ class Task {
     Map<String, bool>? selectedDays,
     String? linkedMedicationId,
     String? linkedMedicationName,
+    int? estimatedMinutes,
+    int? scheduledTimeMinutes,
+    int? rolloverCount,
+    bool? isSequential,
+    int? weeklyTargetCount,
+    String? streakFreezeUsedWeekIso,
+    String? priority,
+    String? categoryTag,
+    List<TaskSubtask>? subtasks,
+    String? blockedByTaskId,
+    bool clearBlockedByTaskId = false,
+    int? sortOrder,
+    List<String>? notificationTimeSlots,
+    List<int>? notificationDays,
+    int? reminderLeadMinutes,
+    bool? isHighUrgencyAlert,
   }) {
     return Task(
       docId: docId ?? this.docId,
@@ -189,6 +542,24 @@ class Task {
       selectedDays: selectedDays ?? this.selectedDays,
       linkedMedicationId: linkedMedicationId ?? this.linkedMedicationId,
       linkedMedicationName: linkedMedicationName ?? this.linkedMedicationName,
+      estimatedMinutes: estimatedMinutes ?? this.estimatedMinutes,
+      scheduledTimeMinutes: scheduledTimeMinutes ?? this.scheduledTimeMinutes,
+      rolloverCount: rolloverCount ?? this.rolloverCount,
+      isSequential: isSequential ?? this.isSequential,
+      weeklyTargetCount: weeklyTargetCount ?? this.weeklyTargetCount,
+      streakFreezeUsedWeekIso:
+          streakFreezeUsedWeekIso ?? this.streakFreezeUsedWeekIso,
+      priority: priority ?? this.priority,
+      categoryTag: categoryTag ?? this.categoryTag,
+      subtasks: subtasks ?? this.subtasks,
+      blockedByTaskId: clearBlockedByTaskId
+          ? null
+          : (blockedByTaskId ?? this.blockedByTaskId),
+      sortOrder: sortOrder ?? this.sortOrder,
+      notificationTimeSlots: notificationTimeSlots ?? this.notificationTimeSlots,
+      notificationDays: notificationDays ?? this.notificationDays,
+      reminderLeadMinutes: reminderLeadMinutes ?? this.reminderLeadMinutes,
+      isHighUrgencyAlert: isHighUrgencyAlert ?? this.isHighUrgencyAlert,
     );
   }
 }
@@ -638,6 +1009,36 @@ Task parseTaskFromMap(Map<String, dynamic> map, {String? docId}) {
         selectedDays: parseSelectedDays(map['selectedDays']),
         linkedMedicationId: map['linkedMedicationId'] as String?,
         linkedMedicationName: map['linkedMedicationName'] as String?,
+        estimatedMinutes: (map['estimatedMinutes'] as num?)?.toInt(),
+        scheduledTimeMinutes: (map['scheduledTimeMinutes'] as num?)?.toInt(),
+        rolloverCount: (map['rolloverCount'] as num?)?.toInt() ?? 0,
+        isSequential: map['isSequential'] == true,
+        weeklyTargetCount: (map['weeklyTargetCount'] as num?)?.toInt(),
+        streakFreezeUsedWeekIso: map['streakFreezeUsedWeekIso'] as String?,
+        priority: map['priority'] as String?,
+        categoryTag: map['categoryTag'] as String?,
+        subtasks: (map['subtasks'] is List)
+            ? (map['subtasks'] as List)
+                .whereType<Map>()
+                .map((e) => TaskSubtask.fromMap(Map<String, dynamic>.from(e)))
+                .toList()
+            : const [],
+        blockedByTaskId: map['blockedByTaskId'] as String?,
+        sortOrder: (map['sortOrder'] as num?)?.toInt() ?? 0,
+        notificationTimeSlots: (map['notificationTimeSlots'] is List)
+            ? (map['notificationTimeSlots'] as List)
+                .map((e) => e.toString())
+                .toList()
+            : null,
+        notificationDays: (map['notificationDays'] is List)
+            ? (map['notificationDays'] as List)
+                .whereType<num>()
+                .map((e) => e.toInt())
+                .toList()
+            : null,
+        reminderLeadMinutes:
+            (map['reminderLeadMinutes'] as num?)?.toInt() ?? 0,
+        isHighUrgencyAlert: map['isHighUrgencyAlert'] == true,
       );
   }
 }

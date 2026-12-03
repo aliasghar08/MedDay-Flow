@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:medday_flow/models/tapering_model.dart';
 import 'package:medday_flow/providers/auth_provider.dart' as app_auth;
 import 'package:medday_flow/providers/medication_provider.dart';
+import 'package:medday_flow/providers/vitals_provider.dart';
 import 'package:medday_flow/screens/add_medication_page.dart';
 import 'package:medday_flow/services/drug_interaction_service.dart';
 import 'package:medday_flow/services/medication_analytics_service.dart';
@@ -13,7 +14,9 @@ import 'package:medday_flow/utils/medication_model/medication_intake.dart';
 import 'package:medday_flow/utils/medication_model/medication_model.dart';
 import 'package:medday_flow/utils/medication_model/medication_schedule_model.dart';
 import 'package:medday_flow/widgets/medication_pill_graphic.dart';
+import 'package:medday_flow/widgets/post_dose_symptom_widgets.dart';
 import 'package:medday_flow/widgets/ad_banner_widget.dart';
+import 'package:medday_flow/widgets/app_elevation.dart';
 import 'package:medday_flow/widgets/premium_animations.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -290,6 +293,25 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
         elevation: 0,
         backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
         actions: [
+          if (!medProvider.isCurrentProfileReadOnly)
+            IconButton(
+              icon: const Icon(Icons.monitor_heart_outlined),
+              tooltip: 'Log Symptom / Vitals',
+              onPressed: () async {
+                final messenger = ScaffoldMessenger.of(context);
+                final saved = await LogSymptomVitalsSheet.show(
+                  context,
+                  medication: widget.medication,
+                  medProvider: medProvider,
+                );
+                if (!mounted) return;
+                if (saved == true) {
+                  messenger.showSnackBar(
+                    const SnackBar(content: Text('Symptom & vitals logged.')),
+                  );
+                }
+              },
+            ),
           IconButton(
             icon: const Icon(Icons.picture_as_pdf_rounded, color: Colors.blueAccent),
             tooltip: 'Export Medical PDF Report',
@@ -400,11 +422,20 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
 
   Future<void> _exportPdf(MedicationSchedule? schedule) async {
     final authProvider = context.read<app_auth.AuthProvider>();
+    final medProvider = context.read<MedicationProvider>();
+    VitalsProvider? vitalsProvider;
+    try {
+      vitalsProvider = context.read<VitalsProvider>();
+    } catch (_) {}
     await MedicationPdfReportService.exportPdfReport(
       context: context,
       medication: widget.medication,
       history: _history,
       schedule: schedule,
+      symptomLogs:
+          medProvider.symptomLogsForMedication(widget.medication.medicationId),
+      vitalsSnapshot: vitalsProvider?.snapshot,
+      vitalReadings: vitalsProvider?.history ?? const [],
       userName: authProvider.user?.displayName,
       userEmail: authProvider.user?.email,
     );
@@ -431,16 +462,11 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
             // Medication Hero Card
         Container(
           padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+          decoration: AppElevation.decoration(
+            context,
+            ElevationTier.hero,
             borderRadius: BorderRadius.circular(20),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.04),
-                blurRadius: 10,
-                offset: const Offset(0, 4),
-              ),
-            ],
+            accentColor: medColor,
           ),
           child: Row(
             children: [
@@ -614,13 +640,11 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
                   : [const Color(0xFF2563EB), const Color(0xFF1D4ED8)],
             ),
             borderRadius: BorderRadius.circular(20),
-            boxShadow: [
-              BoxShadow(
-                color: const Color(0xFF2563EB).withValues(alpha: 0.25),
-                blurRadius: 14,
-                offset: const Offset(0, 4),
-              ),
-            ],
+            boxShadow: AppElevation.shadows(
+              context,
+              ElevationTier.hero,
+              accentColor: const Color(0xFF2563EB),
+            ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1425,16 +1449,10 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
         // 3. Intake Status Breakdown Donut Chart (CustomPieChart)
         Container(
           padding: const EdgeInsets.all(18),
-          decoration: BoxDecoration(
-            color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+          decoration: AppElevation.decoration(
+            context,
+            ElevationTier.card,
             borderRadius: BorderRadius.circular(20),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.03),
-                blurRadius: 10,
-                offset: const Offset(0, 3),
-              ),
-            ],
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1994,16 +2012,10 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
   }) {
     final card = Container(
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.02),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
+      decoration: AppElevation.decoration(
+        context,
+        ElevationTier.card,
+        borderRadius: BorderRadius.circular(18),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2455,24 +2467,24 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        Card(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Schedule Details',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                ),
-                const Divider(height: 24),
-                _buildScheduleDetailRow(
-                  'Frequency',
-                  schedule.frequency.name.toUpperCase(),
-                ),
-                const SizedBox(height: 12),
-                _buildScheduleDetailRow(
+        ElevatedSurface(
+          tier: ElevationTier.card,
+          borderRadius: BorderRadius.circular(18),
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Schedule Details',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+              const Divider(height: 24),
+              _buildScheduleDetailRow(
+                'Frequency',
+                schedule.frequency.name.toUpperCase(),
+              ),
+              const SizedBox(height: 12),
+              _buildScheduleDetailRow(
                   'Doses Per Day',
                   '${schedule.timesPerDay.length} time(s)',
                 ),
@@ -2505,7 +2517,6 @@ class _MedicationDetailPageState extends State<MedicationDetailPage>
               ],
             ),
           ),
-        ),
       ],
     );
   }

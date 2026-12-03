@@ -289,6 +289,10 @@ class MedicationMLClassifierService {
   };
 
   /// Main inference method: Predicts medication class, shape, unit, and dosage from formula text
+  /// Classifies a formula/label string into therapeutic class, unit, dosage, and shape.
+  static MedicationMLPrediction classify(String formulaText) =>
+      predict(formulaText);
+
   static MedicationMLPrediction predict(String formulaText) {
     final raw = formulaText.trim();
     if (raw.isEmpty) {

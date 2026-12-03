@@ -13,12 +13,19 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:medday_flow/services/custom_state_management.dart';
 import 'package:medday_flow/services/native_share_service.dart';
+import 'package:medday_flow/services/personalization_service.dart';
+import 'package:medday_flow/widgets/app_elevation.dart';
+import 'package:medday_flow/widgets/focus_sprint_sheet.dart';
 
 class ItemWidget extends StatefulWidget {
   final Task item;
   final VoidCallback? onEditDone;
   final String searchQuery;
   final VoidCallback? onTaskStatusChanged;
+  final bool isSelectionMode;
+  final bool isSelected;
+  final VoidCallback? onToggleSelect;
+  final VoidCallback? onLongPressSelect;
 
   const ItemWidget({
     super.key,
@@ -26,6 +33,10 @@ class ItemWidget extends StatefulWidget {
     this.onEditDone,
     this.searchQuery = '',
     this.onTaskStatusChanged,
+    this.isSelectionMode = false,
+    this.isSelected = false,
+    this.onToggleSelect,
+    this.onLongPressSelect,
   });
 
   @override
@@ -35,6 +46,14 @@ class ItemWidget extends StatefulWidget {
 class _ItemWidgetState extends State<ItemWidget> {
   bool _isChecked = false;
   bool _isProcessing = false;
+  bool _subtasksExpanded = false;
+  final TextEditingController _newStepController = TextEditingController();
+
+  @override
+  void dispose() {
+    _newStepController.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -418,26 +437,11 @@ class _ItemWidgetState extends State<ItemWidget> {
 
     final card = Container(
       margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E293B) : Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: _isChecked
-              ? (isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0))
-              : isOverdue
-                  ? const Color(0xFFEF4444).withValues(alpha: 0.5)
-                  : (isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
-          width: isOverdue ? 1.5 : 1.0,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: isDark
-                ? Colors.black.withValues(alpha: 0.2)
-                : const Color(0xFF0F172A).withValues(alpha: 0.04),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
+      decoration: AppElevation.decoration(
+        context,
+        _isChecked ? ElevationTier.recessed : ElevationTier.card,
+        borderRadius: BorderRadius.circular(_isChecked ? 16 : 18),
+        accentColor: (!_isChecked && isOverdue) ? const Color(0xFFEF4444) : null,
       ),
       child: Material(
         color: Colors.transparent,
@@ -445,11 +449,16 @@ class _ItemWidgetState extends State<ItemWidget> {
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
           onTap: () {
+            if (widget.isSelectionMode) {
+              widget.onToggleSelect?.call();
+              return;
+            }
             Navigator.push(
               context,
               CupertinoPageRoute(builder: (_) => ItemDetailPage(task: task)),
             );
           },
+          onLongPress: widget.onLongPressSelect,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
             child: Row(
@@ -466,6 +475,19 @@ class _ItemWidgetState extends State<ItemWidget> {
                   ),
                 ),
 
+                if (widget.isSelectionMode)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 10, top: 8),
+                    child: Icon(
+                      widget.isSelected
+                          ? Icons.check_circle_rounded
+                          : Icons.radio_button_unchecked_rounded,
+                      color: widget.isSelected
+                          ? const Color(0xFF2563EB)
+                          : Colors.grey,
+                    ),
+                  )
+                else
                 // 2. Interactive Checkbox (44x44 minimum touch target)
                 Semantics(
                   button: true,
@@ -602,28 +624,184 @@ class _ItemWidgetState extends State<ItemWidget> {
                                             : Colors.grey.shade600),
                                   ),
                                   const SizedBox(width: 4),
-                                  Text(
-                                    isOverdue
-                                        ? "Overdue • ${DateFormat('MMM d, h:mm a').format(task.date!)}"
-                                        : DateFormat('MMM d, h:mm a').format(task.date!),
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: isOverdue ? FontWeight.bold : FontWeight.w500,
-                                      color: isOverdue
-                                          ? const Color(0xFFEF4444)
-                                          : (isDark
-                                              ? Colors.grey.shade300
-                                              : Colors.grey.shade700),
+                                  Flexible(
+                                    child: Text(
+                                      isOverdue
+                                          ? "Overdue • ${DateFormat('MMM d, h:mm a').format(task.date!)}"
+                                          : DateFormat('MMM d, h:mm a').format(task.date!),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: isOverdue ? FontWeight.bold : FontWeight.w500,
+                                        color: isOverdue
+                                            ? const Color(0xFFEF4444)
+                                            : (isDark
+                                                ? Colors.grey.shade300
+                                                : Colors.grey.shade700),
+                                      ),
                                     ),
                                   ),
                                 ],
                               ),
                             ),
+
+                          if (task.estimatedMinutes != null)
+                            _buildMetaChip(
+                              '${task.estimatedMinutes}m',
+                              const Color(0xFF0284C7),
+                            ),
+
+                          if (task.priority != null && task.priority!.isNotEmpty)
+                            _buildMetaChip(
+                              task.priority!.toUpperCase(),
+                              task.priority == 'high'
+                                  ? const Color(0xFFDC2626)
+                                  : (task.priority == 'medium'
+                                      ? const Color(0xFFD97706)
+                                      : const Color(0xFF64748B)),
+                            ),
+
+                          if (task.categoryTag != null && task.categoryTag!.isNotEmpty)
+                            _buildMetaChip(
+                              '#${task.categoryTag}',
+                              const Color(0xFF6366F1),
+                            ),
+
+                          if (task.isWeeklyTargetHabit)
+                            _buildMetaChip(
+                              '${task.weeklyCompletionsCount()}/${task.weeklyTargetCount} this week',
+                              const Color(0xFF10B981),
+                            ),
+
+                          if (task.subtasks.isNotEmpty)
+                            GestureDetector(
+                              onTap: () => setState(
+                                () => _subtasksExpanded = !_subtasksExpanded,
+                              ),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF2563EB).withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.checklist_rounded,
+                                      size: 11,
+                                      color: Color(0xFF2563EB),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      '${task.subtasks.where((s) => s.isCompleted).length}/${task.subtasks.length}',
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: Color(0xFF2563EB),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 2),
+                                    Icon(
+                                      _subtasksExpanded
+                                          ? Icons.expand_less_rounded
+                                          : Icons.expand_more_rounded,
+                                      size: 13,
+                                      color: const Color(0xFF2563EB),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+
+                          if (!task.isCompleted && task.rolloverCount >= 3)
+                            GestureDetector(
+                              onTap: () => _openRescueTaskSheet(task),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF59E0B).withValues(alpha: 0.16),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.auto_fix_high_rounded,
+                                      size: 11,
+                                      color: Color(0xFFD97706),
+                                    ),
+                                    SizedBox(width: 4),
+                                    Text(
+                                      'Rescue Task',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: Color(0xFFD97706),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+
+                          if (!task.isCompleted &&
+                              (task.rolloverCount > 0 ||
+                                  (task.estimatedMinutes ?? 0) >= 45))
+                            Builder(
+                              builder: (ctx) {
+                                final pred = ctx
+                                    .read<TaskProvider>()
+                                    .behaviorPredictionForTask(task.docId);
+                                if (pred == null ||
+                                    pred.deferralRiskProbability < 0.70) {
+                                  return const SizedBox.shrink();
+                                }
+                                return GestureDetector(
+                                  onTap: () => _openRescueTaskSheet(task),
+                                  child: _buildMetaChip(
+                                    '✨ AI Risk • Split or Time-Block',
+                                    const Color(0xFFD97706),
+                                  ),
+                                );
+                              },
+                            ),
                         ],
                       ),
+
+                      if (_subtasksExpanded && task.subtasks.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        _buildInlineSubtaskAccordion(task, isDark),
+                      ],
                     ],
                   ),
                 ),
+
+                if (!task.isCompleted)
+                  IconButton(
+                    icon: const Icon(
+                      Icons.play_circle_outline_rounded,
+                      size: 21,
+                      color: Color(0xFF2563EB),
+                    ),
+                    tooltip: 'Focus Sprint',
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                    onPressed: () {
+                      FocusSprintSheet.show(
+                        context,
+                        task: task,
+                        taskProvider: context.read<TaskProvider>(),
+                      );
+                    },
+                  ),
 
                 // 4. Quick Action Popup Menu
                 PopupMenuButton<String>(
@@ -725,7 +903,27 @@ class _ItemWidgetState extends State<ItemWidget> {
 
     return Dismissible(
       key: ValueKey('dismiss_task_${task.docId ?? task.title}_${task.date?.millisecondsSinceEpoch}'),
-      direction: DismissDirection.startToEnd,
+      direction: DismissDirection.horizontal,
+      secondaryBackground: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        decoration: BoxDecoration(
+          color: const Color(0xFF2563EB),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        alignment: Alignment.centerRight,
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'Snooze / Focus',
+              style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+            ),
+            SizedBox(width: 8),
+            Icon(Icons.schedule_rounded, color: Colors.white, size: 22),
+          ],
+        ),
+      ),
       background: Container(
         margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
         padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -751,6 +949,10 @@ class _ItemWidgetState extends State<ItemWidget> {
       ),
       confirmDismiss: (direction) async {
         HapticFeedback.mediumImpact();
+        if (direction == DismissDirection.endToStart) {
+          await _openQuickSnoozeSheet(task);
+          return false;
+        }
         await _toggleCompleted();
         if (!context.mounted) return false;
         ScaffoldMessenger.of(context).hideCurrentSnackBar();
@@ -769,6 +971,277 @@ class _ItemWidgetState extends State<ItemWidget> {
         return false;
       },
       child: card,
+    );
+  }
+
+  Future<void> _openQuickSnoozeSheet(Task task) async {
+    final taskProvider = context.read<TaskProvider>();
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (sheetCtx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.wb_sunny_outlined, color: Color(0xFF2563EB)),
+              title: const Text('Tomorrow AM (9:00 AM)'),
+              onTap: () async {
+                Navigator.pop(sheetCtx);
+                if (task.docId == null) return;
+                final tmrw = DateTime.now().add(const Duration(days: 1));
+                await taskProvider.updateTaskFields(
+                  task.docId!,
+                  date: DateTime(tmrw.year, tmrw.month, tmrw.day, 9, 0),
+                  scheduledTimeMinutes: 9 * 60,
+                );
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.update_rounded, color: Color(0xFF0284C7)),
+              title: const Text('+3 Hours'),
+              onTap: () async {
+                Navigator.pop(sheetCtx);
+                if (task.docId == null) return;
+                final later = DateTime.now().add(const Duration(hours: 3));
+                await taskProvider.updateTaskFields(
+                  task.docId!,
+                  date: later,
+                  scheduledTimeMinutes: later.hour * 60 + later.minute,
+                );
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.calendar_today_outlined, color: Color(0xFF64748B)),
+              title: const Text('Pick Date'),
+              onTap: () async {
+                Navigator.pop(sheetCtx);
+                final picked = await showDatePicker(
+                  context: context,
+                  initialDate: task.date ?? DateTime.now(),
+                  firstDate: DateTime.now().subtract(const Duration(days: 1)),
+                  lastDate: DateTime.now().add(const Duration(days: 365)),
+                );
+                if (!mounted || picked == null || task.docId == null) return;
+                await taskProvider.updateTaskFields(task.docId!, date: picked);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.play_circle_outline_rounded, color: Color(0xFF10B981)),
+              title: const Text('Focus Sprint'),
+              onTap: () {
+                Navigator.pop(sheetCtx);
+                FocusSprintSheet.show(
+                  context,
+                  task: task,
+                  taskProvider: taskProvider,
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMetaChip(String label, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: color,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildInlineSubtaskAccordion(Task task, bool isDark) {
+    final taskProvider = context.read<TaskProvider>();
+    final firstIncompleteIdx =
+        task.subtasks.indexWhere((s) => !s.isCompleted);
+
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: isDark
+            ? Colors.black.withValues(alpha: 0.25)
+            : const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: isDark ? Colors.white10 : const Color(0xFFE2E8F0),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (int i = 0; i < task.subtasks.length; i++) ...[
+            InkWell(
+              onTap: task.docId == null
+                  ? null
+                  : () => taskProvider.toggleSubtask(
+                        task.docId!,
+                        task.subtasks[i].id,
+                      ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  children: [
+                    Icon(
+                      task.subtasks[i].isCompleted
+                          ? Icons.check_box_rounded
+                          : Icons.check_box_outline_blank_rounded,
+                      size: 18,
+                      color: task.subtasks[i].isCompleted
+                          ? const Color(0xFF10B981)
+                          : Colors.grey,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        task.subtasks[i].title,
+                        style: TextStyle(
+                          fontSize: 12,
+                          decoration: task.subtasks[i].isCompleted
+                              ? TextDecoration.lineThrough
+                              : null,
+                          color: isDark
+                              ? Colors.white70
+                              : const Color(0xFF334155),
+                        ),
+                      ),
+                    ),
+                    if (task.isSequential && i == firstIncompleteIdx)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF2563EB).withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: const Text(
+                          'Up Next',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF2563EB),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _newStepController,
+                  style: const TextStyle(fontSize: 12),
+                  decoration: const InputDecoration(
+                    hintText: '+ Add step',
+                    isDense: true,
+                    border: InputBorder.none,
+                    contentPadding: EdgeInsets.symmetric(vertical: 4),
+                  ),
+                  onSubmitted: (val) async {
+                    if (task.docId == null || val.trim().isEmpty) return;
+                    await taskProvider.addSubtask(task.docId!, val);
+                    if (mounted) _newStepController.clear();
+                  },
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.add_rounded, size: 18),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                onPressed: () async {
+                  final val = _newStepController.text;
+                  if (task.docId == null || val.trim().isEmpty) return;
+                  await taskProvider.addSubtask(task.docId!, val);
+                  if (mounted) _newStepController.clear();
+                },
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openRescueTaskSheet(Task task) async {
+    final taskProvider = context.read<TaskProvider>();
+    final analysis = await analyzeTaskPatternsInIsolate(taskProvider.tasks);
+    if (!mounted) return;
+    final peakHour = analysis.peakCompletionHour;
+    final peakPeriod = peakHour >= 12 ? 'PM' : 'AM';
+    final peakH12 = peakHour > 12 ? peakHour - 12 : (peakHour == 0 ? 12 : peakHour);
+    final peakLabel = '$peakH12:00 $peakPeriod';
+
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (sheetCtx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.call_split_rounded, color: Color(0xFF2563EB)),
+              title: const Text('Split into 3 Subtasks'),
+              subtitle: const Text('Break down into small actionable steps'),
+              onTap: () async {
+                Navigator.pop(sheetCtx);
+                if (task.docId == null) return;
+                final now = DateTime.now().microsecondsSinceEpoch;
+                await taskProvider.updateTaskFields(
+                  task.docId!,
+                  isSequential: true,
+                  subtasks: [
+                    TaskSubtask(id: 'sub_${now}_1', title: 'Draft outline for ${task.title}'),
+                    TaskSubtask(id: 'sub_${now}_2', title: 'Complete core work'),
+                    TaskSubtask(id: 'sub_${now}_3', title: 'Final review & wrap up'),
+                  ],
+                );
+                if (mounted) setState(() => _subtasksExpanded = true);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.schedule_rounded, color: Color(0xFF10B981)),
+              title: Text('Move to Peak Hour ($peakLabel)'),
+              subtitle: const Text('Matched to your highest historical completion hour'),
+              onTap: () async {
+                Navigator.pop(sheetCtx);
+                if (task.docId == null) return;
+                await taskProvider.updateTaskFields(
+                  task.docId!,
+                  scheduledTimeMinutes: peakHour * 60,
+                );
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.all_inclusive_rounded, color: Color(0xFF64748B)),
+              title: const Text('Make Anytime'),
+              subtitle: const Text('Clear fixed time and keep in Anytime Today'),
+              onTap: () async {
+                Navigator.pop(sheetCtx);
+                if (task.docId == null) return;
+                await taskProvider.updateTaskFields(
+                  task.docId!,
+                  clearScheduledTime: true,
+                );
+              },
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

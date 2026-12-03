@@ -8,6 +8,7 @@ import 'package:medday_flow/providers/theme_provider.dart';
 import 'package:medday_flow/providers/care_circle_provider.dart';
 import 'package:medday_flow/providers/settings_provider.dart';
 import 'package:medday_flow/providers/sync_provider.dart';
+import 'package:medday_flow/providers/vitals_provider.dart';
 import 'package:medday_flow/screens/medication_detail_page.dart';
 import 'package:medday_flow/services/native_preferences_service.dart';
 import 'package:medday_flow/services/native_siri_service.dart';
@@ -16,6 +17,8 @@ import 'package:medday_flow/utils/native_permission_service.dart';
 import 'package:medday_flow/utils/push_notifications.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:medday_flow/services/neural_localization_service.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -389,26 +392,47 @@ class _MyAppBodyState extends State<_MyAppBody> with WidgetsBindingObserver {
         ChangeNotifierProvider(create: (_) => MedicationProvider()),
         ChangeNotifierProvider(create: (_) => SyncProvider()),
         ChangeNotifierProvider(create: (_) => CareCircleProvider()),
+        ChangeNotifierProvider(create: (_) => VitalsProvider()),
       ],
-      child: Consumer<ThemeProvider>(
-        builder: (context, themeProvider, _) {
-          return MaterialApp(
-            title: "MedDay Flow",
-            debugShowCheckedModeBanner: false,
-            theme: AppTheme.lightTheme,
-            darkTheme: AppTheme.darkTheme,
-            themeMode: themeProvider.themeMode,
-            navigatorKey: navigatorKey,
-            navigatorObservers: [appRouteObserver],
-            builder: (context, child) {
-              return AppLockWrapper(child: child!);
-            },
-            home: const AuthWrapper(),
-            routes: {
-              "/home": (_) => const MainNavigationShell(),
-              "/login": (_) => const LoginPage(),
-              "/changepassword": (_) => const ChangePasswordPage(),
-              "/forgotpass": (_) => const ForgotPasswordScreen(),
+      child: Consumer2<ThemeProvider, SettingsProvider>(
+        builder: (context, themeProvider, settingsProvider, _) {
+          return AnimatedBuilder(
+            animation: NeuralLocalizationService.instance,
+            builder: (context, _) {
+              return MaterialApp(
+                title: "MedDay Flow",
+                debugShowCheckedModeBanner: false,
+                theme: AppTheme.lightTheme,
+                darkTheme: AppTheme.darkTheme,
+                themeMode: themeProvider.themeMode,
+                locale: settingsProvider.appLocale,
+                supportedLocales: const [
+                  Locale('en'),
+                  Locale('es'),
+                  Locale('fr'),
+                  Locale('de'),
+                  Locale('ar'),
+                  Locale('ur'),
+                  Locale('hi'),
+                ],
+                localizationsDelegates: const [
+                  GlobalMaterialLocalizations.delegate,
+                  GlobalWidgetsLocalizations.delegate,
+                  GlobalCupertinoLocalizations.delegate,
+                ],
+                navigatorKey: navigatorKey,
+                navigatorObservers: [appRouteObserver],
+                builder: (context, child) {
+                  return AppLockWrapper(child: child!);
+                },
+                home: const AuthWrapper(),
+                routes: {
+                  "/home": (_) => const MainNavigationShell(),
+                  "/login": (_) => const LoginPage(),
+                  "/changepassword": (_) => const ChangePasswordPage(),
+                  "/forgotpass": (_) => const ForgotPasswordScreen(),
+                },
+              );
             },
           );
         },

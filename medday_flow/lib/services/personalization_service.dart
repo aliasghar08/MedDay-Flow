@@ -2,6 +2,8 @@ import 'dart:isolate';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:medday_flow/services/native_preferences_service.dart';
+import 'package:medday_flow/services/on_device_ml_service.dart';
+import 'package:medday_flow/services/task_ml_service.dart';
 import 'package:medday_flow/utils/catalog.dart';
 import 'package:medday_flow/utils/medication_model/frequency_and_dosage.dart';
 import 'package:medday_flow/utils/medication_model/medication_intake.dart';
@@ -723,6 +725,141 @@ class PersonalizationService {
   ) async {
     return await Isolate.run(() => computePersonalizationInWorker(payload));
   }
+
+  static Future<List<({Task task, int scheduledTimeMinutes})>>
+      autoScheduleDayWithMl({
+    required List<Task> todayTasks,
+    int wakingStartHour = 8,
+    int wakingEndHour = 21,
+    List<int>? preferredPeakHours,
+  }) async {
+    final Map<String, String> buckets = {};
+    final now = DateTime.now();
+    for (final t in todayTasks) {
+      if (t.isCompleted || t.scheduledTimeMinutes != null) continue;
+      final pred = await OnDeviceMlService.predictTaskBehavior(
+        TaskBehaviorInput(
+          hour: now.hour,
+          dayOfWeek: now.weekday,
+          estimatedMinutes: t.estimatedMinutes ?? 30,
+          rolloverCount: t.rolloverCount,
+          subtasksCount: t.subtasks.length,
+          isHighPriority: (t.priority ?? '').toLowerCase() == 'high',
+          hasScheduledTime: false,
+        ),
+      );
+      buckets[t.docId ?? t.title] = pred.recommendedBucket;
+    }
+    return autoScheduleDay(
+      todayTasks: todayTasks,
+      wakingStartHour: wakingStartHour,
+      wakingEndHour: wakingEndHour,
+      preferredPeakHours: preferredPeakHours,
+      recommendedBucketsByTaskId: buckets,
+    );
+  }
+
+  /// Pure-Dart conflict-free day auto-scheduler.
+  ///
+  /// Inspects untimed incomplete tasks in [todayTasks], avoids overlapping
+  /// already-scheduled blocks, and slots high-priority items into
+  /// [preferredPeakHours] (defaulting to productive morning/afternoon windows).
+  static List<({Task task, int scheduledTimeMinutes})> autoScheduleDay({
+    required List<Task> todayTasks,
+    int wakingStartHour = 8,
+    int wakingEndHour = 21,
+    List<int>? preferredPeakHours,
+    Map<String, String> recommendedBucketsByTaskId = const {},
+  }) {
+    final occupied = <({int start, int end})>[];
+    final untimed = <Task>[];
+
+    for (final t in todayTasks) {
+      if (t.isCompleted) continue;
+      final start = t.scheduledTimeMinutes;
+      if (start != null) {
+        final dur = (t.estimatedMinutes ?? 30).clamp(15, 240);
+        occupied.add((start: start, end: start + dur));
+      } else {
+        untimed.add(t);
+      }
+    }
+
+    if (untimed.isEmpty) return const [];
+
+    int prioRank(String? p) {
+      switch ((p ?? '').toLowerCase()) {
+        case 'high':
+          return 0;
+        case 'medium':
+          return 1;
+        case 'low':
+          return 2;
+        default:
+          return 3;
+      }
+    }
+
+    untimed.sort((a, b) {
+      final pCmp = prioRank(a.priority).compareTo(prioRank(b.priority));
+      if (pCmp != 0) return pCmp;
+      return (b.estimatedMinutes ?? 30).compareTo(a.estimatedMinutes ?? 30);
+    });
+
+    final candidateHours = <int>[
+      ...?preferredPeakHours,
+      for (int h = wakingStartHour; h < wakingEndHour; h++) h,
+    ];
+    final seenHours = <int>{};
+    final orderedHours = candidateHours
+        .where((h) => h >= wakingStartHour && h < wakingEndHour && seenHours.add(h))
+        .toList();
+
+    bool overlaps(int start, int end) {
+      for (final block in occupied) {
+        if (start < block.end && end > block.start) return true;
+      }
+      return false;
+    }
+
+    final assignments = <({Task task, int scheduledTimeMinutes})>[];
+    for (final task in untimed) {
+      final dur = (task.estimatedMinutes ?? 30).clamp(15, 180);
+      final recBucket = recommendedBucketsByTaskId[task.docId ?? task.title];
+      final bucketHours = switch (recBucket) {
+        'Morning' => [8, 9, 10, 11],
+        'Afternoon' => [12, 13, 14, 15, 16],
+        'Evening' => [17, 18, 19, 20],
+        'Night' => [21, 22],
+        _ => const <int>[],
+      };
+      final taskHours = [
+        ...bucketHours.where((h) => h >= wakingStartHour && h < wakingEndHour),
+        ...orderedHours,
+      ];
+      int? chosenStart;
+
+      for (final hour in taskHours) {
+        for (final offset in [0, 30]) {
+          final candidateStart = hour * 60 + offset;
+          final candidateEnd = candidateStart + dur;
+          if (candidateEnd > wakingEndHour * 60) continue;
+          if (!overlaps(candidateStart, candidateEnd)) {
+            chosenStart = candidateStart;
+            break;
+          }
+        }
+        if (chosenStart != null) break;
+      }
+
+      if (chosenStart != null) {
+        occupied.add((start: chosenStart, end: chosenStart + dur));
+        assignments.add((task: task, scheduledTimeMinutes: chosenStart));
+      }
+    }
+
+    return assignments;
+  }
 }
 
 /// Serializable input payload for computing personalization analysis across Dart isolates.
@@ -813,5 +950,156 @@ PersonalizationComputationResult computePersonalizationInWorker(PersonalizationP
     activeCircadianCutoffSuggestion: circadianSuggestion,
     notificationProfileConfig: notificationProfile,
     rankedUpNextItems: rankedItems,
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// OFF-THREAD TASK PATTERN & DEFERRAL RESCUE ANALYSIS (Isolate.run)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+class TaskPatternItem {
+  final String docId;
+  final String title;
+  final bool isCompleted;
+  final int rolloverCount;
+  final int? estimatedMinutes;
+  final int? scheduledTimeMinutes;
+  final String? category;
+  final DateTime? completedAt;
+  final List<DateTime> completionStamps;
+
+  const TaskPatternItem({
+    required this.docId,
+    required this.title,
+    required this.isCompleted,
+    required this.rolloverCount,
+    this.estimatedMinutes,
+    this.scheduledTimeMinutes,
+    this.category,
+    this.completedAt,
+    this.completionStamps = const [],
+  });
+}
+
+class TaskPatternAnalysisResult {
+  final List<String> rescueTaskIds;
+  final List<String> proactiveNudgeTaskIds;
+  final Map<String, double> deferralRiskScoresByTaskId;
+  final int peakCompletionHour;
+  final Map<int, int> completionsByHour;
+
+  const TaskPatternAnalysisResult({
+    this.rescueTaskIds = const [],
+    this.proactiveNudgeTaskIds = const [],
+    this.deferralRiskScoresByTaskId = const {},
+    this.peakCompletionHour = 9,
+    this.completionsByHour = const {},
+  });
+}
+
+String? _cachedTaskPatternFingerprint;
+TaskPatternAnalysisResult? _cachedTaskPatternResult;
+
+/// Off-thread `Isolate.run` task pattern analyzer (cached by task list fingerprint).
+Future<TaskPatternAnalysisResult> analyzeTaskPatternsInIsolate(
+  List<Task> tasks,
+) async {
+  final fingerprint = tasks
+      .map((t) => '${t.docId ?? t.title}:${t.isCompleted}:${t.rolloverCount}:${t.completionStamps.length}')
+      .join('|');
+
+  if (_cachedTaskPatternFingerprint == fingerprint &&
+      _cachedTaskPatternResult != null) {
+    return _cachedTaskPatternResult!;
+  }
+
+  final items = tasks
+      .map(
+        (t) => TaskPatternItem(
+          docId: t.docId ?? t.title,
+          title: t.title,
+          isCompleted: t.isCompleted,
+          rolloverCount: t.rolloverCount,
+          estimatedMinutes: t.estimatedMinutes,
+          scheduledTimeMinutes: t.scheduledTimeMinutes,
+          category: null,
+          completedAt: t.completedAt,
+          completionStamps: List<DateTime>.from(t.completionStamps),
+        ),
+      )
+      .toList();
+
+  final weights = await TaskMLService.loadWeights();
+  final result = await Isolate.run(
+    () => _analyzeTaskPatternsWorker(items, weights),
+  );
+  _cachedTaskPatternFingerprint = fingerprint;
+  _cachedTaskPatternResult = result;
+  return result;
+}
+
+TaskPatternAnalysisResult _analyzeTaskPatternsWorker(
+  List<TaskPatternItem> items,
+  Map<String, dynamic> weights,
+) {
+  final List<String> rescueIds = [];
+  final List<String> proactiveNudgeIds = [];
+  final Map<String, double> deferralRisks = {};
+  final Map<int, int> hourCounts = {};
+
+  int completedCount = 0;
+  for (final item in items) {
+    if (item.isCompleted) completedCount++;
+    if (item.completedAt != null) {
+      final h = item.completedAt!.toLocal().hour;
+      hourCounts[h] = (hourCounts[h] ?? 0) + 1;
+    }
+    for (final stamp in item.completionStamps) {
+      final h = stamp.toLocal().hour;
+      hourCounts[h] = (hourCounts[h] ?? 0) + 1;
+    }
+  }
+
+  final double completionRate =
+      items.isEmpty ? 0.75 : (completedCount / items.length).clamp(0.1, 1.0);
+
+  int peakHour = 9;
+  int maxCount = -1;
+  hourCounts.forEach((hour, count) {
+    if (count > maxCount) {
+      maxCount = count;
+      peakHour = hour;
+    }
+  });
+  final preferredSlot = TaskMLService.slotForMinutes(peakHour * 60);
+
+  for (final item in items) {
+    if (item.isCompleted) continue;
+    final pred = TaskMLService.predictSyncWithWeights(
+      TaskIntentInput(
+        title: item.title,
+        explicitCategory: item.category,
+        explicitDurationMinutes: item.estimatedMinutes,
+        scheduledTimeMinutes: item.scheduledTimeMinutes,
+        rolloverCount: item.rolloverCount,
+        historicalCompletionRate: completionRate,
+        preferredSlot: preferredSlot,
+      ),
+      weights,
+    );
+    deferralRisks[item.docId] = pred.deferralRiskScore;
+    if (item.rolloverCount >= 3) {
+      rescueIds.add(item.docId);
+    } else if (pred.shouldNudgeReschedule) {
+      proactiveNudgeIds.add(item.docId);
+    }
+  }
+
+  return TaskPatternAnalysisResult(
+    rescueTaskIds: rescueIds,
+    proactiveNudgeTaskIds: proactiveNudgeIds,
+    deferralRiskScoresByTaskId: deferralRisks,
+    peakCompletionHour: peakHour,
+    completionsByHour: hourCounts,
   );
 }

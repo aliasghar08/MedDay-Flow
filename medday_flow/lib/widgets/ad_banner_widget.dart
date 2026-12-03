@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:medday_flow/widgets/app_elevation.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:medday_flow/main.dart' show appRouteObserver;
 import 'package:medday_flow/services/ad_service.dart';
@@ -165,9 +166,10 @@ class _AdBannerWidgetState extends State<AdBannerWidget> with RouteAware {
 
         final showBanner = _isLoaded && _bannerAd != null;
         final isDark = Theme.of(context).brightness == Brightness.dark;
-        final dockBg = isDark ? const Color(0xFF1E1E1E) : Colors.white;
-        final borderColor =
-            isDark ? const Color(0xFF2E2E2E) : const Color(0xFFE5E7EB);
+        final dockBg = AppElevation.surfaceColor(context, ElevationTier.floating);
+        final borderColor = isDark
+            ? Colors.white.withValues(alpha: 0.09)
+            : const Color(0xFFE5E7EB);
 
         return AnimatedSize(
           duration: const Duration(milliseconds: 220),
@@ -188,13 +190,11 @@ class _AdBannerWidgetState extends State<AdBannerWidget> with RouteAware {
                           width: 1.0,
                         ),
                       ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.05),
-                          offset: const Offset(0, -3),
-                          blurRadius: 6,
-                        ),
-                      ],
+                      boxShadow: AppElevation.shadows(
+                        context,
+                        ElevationTier.floating,
+                        isBottomDock: true,
+                      ),
                     ),
                     child: SafeArea(
                       top: false,

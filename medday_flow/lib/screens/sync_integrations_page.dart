@@ -2,9 +2,13 @@ import 'package:medday_flow/models/sync_config_model.dart';
 import 'package:medday_flow/providers/medication_provider.dart';
 import 'package:medday_flow/providers/sync_provider.dart';
 import 'package:medday_flow/providers/task_provider.dart';
+import 'package:medday_flow/screens/vitals_health_page.dart';
 import 'package:medday_flow/services/custom_state_management.dart';
+import 'package:medday_flow/services/native_siri_service.dart';
+import 'package:medday_flow/services/neural_localization_service.dart';
 import 'package:medday_flow/utils/medication_model/frequency_and_dosage.dart';
 import 'package:medday_flow/widgets/ad_banner_widget.dart';
+import 'package:medday_flow/widgets/app_elevation.dart';
 import 'package:medday_flow/widgets/premium_animations.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -20,6 +24,7 @@ class _SyncIntegrationsPageState extends State<SyncIntegrationsPage> {
   bool _isSyncingCalendar = false;
   bool _isSyncingTasks = false;
   bool _isSyncingAll = false;
+  bool _isSendingWatchTest = false;
 
   String _formatTimestamp(DateTime? dt) {
     if (dt == null) return 'Never';
@@ -46,6 +51,44 @@ class _SyncIntegrationsPageState extends State<SyncIntegrationsPage> {
     );
   }
 
+  Widget _buildWatchStep(String step, String text, bool isDark) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 20,
+            height: 20,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: const Color(0xFF0EA5E9).withValues(alpha: 0.16),
+              shape: BoxShape.circle,
+            ),
+            child: Text(
+              step,
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFF0284C7),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: 12,
+                color: isDark ? Colors.grey.shade300 : const Color(0xFF334155),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildCard({
     required List<Widget> children,
     required bool isDark,
@@ -53,21 +96,10 @@ class _SyncIntegrationsPageState extends State<SyncIntegrationsPage> {
   }) {
     return Container(
       padding: padding ?? const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E293B) : Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: isDark
-                ? Colors.black.withValues(alpha: 0.2)
-                : const Color(0xFF0F172A).withValues(alpha: 0.04),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
+      decoration: AppElevation.decoration(
+        context,
+        ElevationTier.card,
+        borderRadius: BorderRadius.circular(18),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -162,7 +194,7 @@ class _SyncIntegrationsPageState extends State<SyncIntegrationsPage> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Sync & Integrations'),
+        title: Text(context.tr('Sync & Integrations')),
         elevation: 0,
       ),
       body: ListView(
@@ -530,7 +562,173 @@ class _SyncIntegrationsPageState extends State<SyncIntegrationsPage> {
             ],
           ),
 
-          // 4. Sync Activity History
+          // 4. Smartwatch & Wearables Setup Hub
+          _buildSectionHeader('SMARTWATCH & WEARABLES'),
+          _buildCard(
+            isDark: isDark,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0EA5E9).withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(
+                      Icons.watch_rounded,
+                      color: Color(0xFF0284C7),
+                      size: 22,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Smartwatch & Wearables',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        Text(
+                          'Da Fit • CO-FIT • FitCloudPro • Amazfit • Wear OS • Apple Watch',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Material(
+                type: MaterialType.transparency,
+                child: SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Smartwatch Compact Alerts',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: Text(
+                    'Formats titles as "💊 MedName • Dosage" so small watch screens never cut off your dose.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                    ),
+                  ),
+                  value: medProvider.smartwatchCompactAlerts,
+                  onChanged: (val) {
+                    medProvider.setSmartwatchCompactAlerts(val);
+                  },
+                ),
+              ),
+              const Divider(height: 20),
+              Text(
+                '3-Step Setup Guide',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: isDark ? Colors.white : const Color(0xFF0F172A),
+                ),
+              ),
+              const SizedBox(height: 8),
+              _buildWatchStep(
+                '1',
+                'Open your watch app (CO-FIT, Da Fit, Zepp, Galaxy Wearable, Garmin, Fitbit, or Wear OS) → enable Apple Health / Health Connect & toggle ON MedDay Flow under App Notifications.',
+                isDark,
+              ),
+              _buildWatchStep(
+                '2',
+                'Tap "Send Test Watch Alert" below to confirm wrist vibration and Take Dose / Snooze 15m buttons.',
+                isDark,
+              ),
+              _buildWatchStep(
+                '3',
+                'Press your watch Voice Assistant button and say "Log my next dose in MedDay Flow" for hands-free Siri/Assistant logging.',
+                isDark,
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: _isSendingWatchTest
+                      ? null
+                      : () async {
+                          final messenger = ScaffoldMessenger.of(context);
+                          setState(() => _isSendingWatchTest = true);
+                          try {
+                            final ok = await NativeSiriService
+                                .sendTestWatchNotification();
+                            if (!mounted) return;
+                            messenger.showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  ok
+                                      ? 'Test watch alert sent! Check your wrist for vibration & actions.'
+                                      : 'Could not send test alert on this device.',
+                                ),
+                                behavior: SnackBarBehavior.floating,
+                              ),
+                            );
+                          } finally {
+                            if (mounted) {
+                              setState(() => _isSendingWatchTest = false);
+                            }
+                          }
+                        },
+                  icon: _isSendingWatchTest
+                      ? const SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.notifications_active_outlined, size: 17),
+                  label: Text(
+                    _isSendingWatchTest
+                        ? 'Sending Test Alert...'
+                        : 'Send Test Watch Alert',
+                  ),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF0284C7),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const VitalsHealthPage()),
+                    );
+                  },
+                  icon: const Icon(Icons.monitor_heart_rounded, size: 17),
+                  label: const Text('Open Watch & Biometric Vitals'),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+
+          // 5. Sync Activity History
           _buildSectionHeader('RECENT SYNC ACTIVITY'),
           _buildCard(
             isDark: isDark,

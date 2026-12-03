@@ -5,6 +5,7 @@ import 'package:medday_flow/providers/care_circle_provider.dart';
 import 'package:medday_flow/providers/medication_provider.dart';
 import 'package:medday_flow/services/custom_state_management.dart';
 import 'package:medday_flow/services/native_share_service.dart';
+import 'package:medday_flow/widgets/app_elevation.dart';
 import 'package:medday_flow/widgets/premium_animations.dart';
 
 class CareCirclePage extends StatefulWidget {
@@ -28,6 +29,7 @@ class _CareCirclePageState extends State<CareCirclePage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final lowStockAlerts = context.watch<MedicationProvider>().lowStockMedications();
     final circleProv = context.watch<CareCircleProvider>();
     final medProv = context.watch<MedicationProvider>();
 
@@ -166,6 +168,35 @@ class _CareCirclePageState extends State<CareCirclePage> {
                 ],
               ),
               const SizedBox(height: 10),
+              if (lowStockAlerts.isNotEmpty) ...[
+                Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xFF28191C) : const Color(0xFFFEF2F2),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: const Color(0xFFEF4444).withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.inventory_2_outlined, color: Color(0xFFDC2626), size: 18),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Low-Stock Escalation: ${lowStockAlerts.map((f) => '${f.medication.name} (${(f.daysOfSupplyRemaining ?? 0).ceil()}d)').join(', ')}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: isDark ? Colors.red.shade200 : const Color(0xFF991B1B),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               if (circleProv.caregivers.isEmpty)
                 _buildEmptyStateCard(
                   context,
@@ -208,7 +239,11 @@ class _CareCirclePageState extends State<CareCirclePage> {
 
     return Container(
       padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
+      decoration: AppElevation.decoration(
+        context,
+        ElevationTier.hero,
+        borderRadius: BorderRadius.circular(20),
+        accentColor: const Color(0xFF2563EB),
         gradient: LinearGradient(
           colors: isDark
               ? [const Color(0xFF1E293B), const Color(0xFF0F172A)]
@@ -216,14 +251,6 @@ class _CareCirclePageState extends State<CareCirclePage> {
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFF2563EB).withValues(alpha: 0.25),
-            blurRadius: 14,
-            offset: const Offset(0, 4),
-          ),
-        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -548,15 +575,11 @@ class _CareCirclePageState extends State<CareCirclePage> {
 
     return Container(
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+      decoration: AppElevation.decoration(
+        context,
+        ElevationTier.card,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: isActive
-              ? const Color(0xFF2563EB)
-              : (isDark ? Colors.white.withValues(alpha: 0.08) : const Color(0xFFE5E7EB)),
-          width: isActive ? 1.8 : 1.0,
-        ),
+        accentColor: isActive ? const Color(0xFF2563EB) : null,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -698,15 +721,11 @@ class _CareCirclePageState extends State<CareCirclePage> {
 
     return Container(
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+      decoration: AppElevation.decoration(
+        context,
+        ElevationTier.card,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: isActive
-              ? const Color(0xFF2563EB)
-              : (isDark ? Colors.white.withValues(alpha: 0.08) : const Color(0xFFE5E7EB)),
-          width: isActive ? 1.8 : 1.0,
-        ),
+        accentColor: isActive ? const Color(0xFF2563EB) : null,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -881,6 +900,34 @@ class _CareCirclePageState extends State<CareCirclePage> {
                     fontSize: 12,
                     color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
                   ),
+                ),
+                Builder(
+                  builder: (ctx) {
+                    final lowStock = ctx
+                        .watch<MedicationProvider>()
+                        .lowStockMedications()
+                        .where((f) => caregiver.scope.isMedicationAllowed(f.medication.medicationId))
+                        .toList();
+                    if (lowStock.isEmpty) return const SizedBox.shrink();
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFEF4444).withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          'Low Stock (${lowStock.length}): ${lowStock.first.medication.name}',
+                          style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFFDC2626),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ],
             ),

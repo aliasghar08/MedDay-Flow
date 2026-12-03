@@ -1,9 +1,11 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:medday_flow/widgets/charts/custom_charts.dart';
 import 'package:medday_flow/widgets/ad_banner_widget.dart';
+import 'package:medday_flow/widgets/app_elevation.dart';
 import 'package:medday_flow/widgets/native_ad_card_widget.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:medday_flow/services/on_device_ml_service.dart';
 import 'package:medday_flow/utils/catalog.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'dart:math';
@@ -145,6 +147,66 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
                   _buildTaskAnalytics(context, taskData),
 
                   const NativeAdCardWidget(variant: NativeCardVariant.auto),
+
+                  _buildAnalyticsCard(
+                    title: 'Completed vs. Deferred',
+                    children: [
+                      _buildCompletedVsDeferredRow(stamps.length, widget.task.rolloverCount),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+
+                  FutureBuilder<double>(
+                    future: OnDeviceMlService.predictDropOffRisk(
+                      AdherenceRiskInput(
+                        hour: DateTime.now().hour,
+                        dayOfWeek: DateTime.now().weekday,
+                        rollingCompletionRate: stamps.isEmpty ? 0.5 : 0.85,
+                        isHighPriority: (widget.task.priority ?? '').toLowerCase() == 'high',
+                        rolloverCount: widget.task.rolloverCount,
+                      ),
+                    ),
+                    builder: (ctx, snap) {
+                      final risk = snap.data;
+                      if (risk == null) return const SizedBox.shrink();
+                      final isHigh = risk >= 0.68;
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: _buildAnalyticsCard(
+                          title: '✨ AI Drop-Off Risk Score',
+                          children: [
+                            Text(
+                              isHigh
+                                  ? 'High Attention (${(risk * 100).round()}% miss risk) — consider splitting or time-blocking.'
+                                  : 'On Track (${(risk * 100).round()}% miss risk)',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: isHigh
+                                    ? const Color(0xFFDC2626)
+                                    : const Color(0xFF059669),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+
+                  if (stamps.isNotEmpty) ...[
+                    _buildAnalyticsCard(
+                      title: 'Completions by Hour of Day',
+                      children: [
+                        RepaintBoundary(
+                          child: SizedBox(
+                            height: 200,
+                            child: _buildCompletionsByHourChart(stamps),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                  ],
 
                   // Add chart section header
                   if (stamps.isNotEmpty || notificationTimes.isNotEmpty)
@@ -355,6 +417,103 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
               toY: data[i],
               color: data[i] > 0 ? Colors.blue[300]! : Colors.grey[300]!,
               width: 20,
+              borderRadius: BorderRadius.circular(4),
+            ),
+          ],
+        );
+      }),
+    );
+  }
+
+  Widget _buildCompletedVsDeferredRow(int completedCount, int deferredCount) {
+    return Row(
+      children: [
+        Expanded(
+          child: Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFF10B981).withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Completed',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF059669),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '$completedCount',
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF059669),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF59E0B).withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Deferred (Rollovers)',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFFD97706),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '$deferredCount',
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFFD97706),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCompletionsByHourChart(List<DateTime> stamps) {
+    const labels = ['12a', '4a', '8a', '12p', '4p', '8p'];
+    final buckets = List<int>.filled(6, 0);
+    for (final s in stamps) {
+      final idx = (s.toLocal().hour ~/ 4).clamp(0, 5);
+      buckets[idx]++;
+    }
+    return CustomBarChart(
+      barGroups: List.generate(6, (i) {
+        return CustomBarGroupData(
+          x: i,
+          label: labels[i],
+          barRods: [
+            CustomBarRodData(
+              toY: buckets[i].toDouble(),
+              color: buckets[i] > 0
+                  ? const Color(0xFF2563EB)
+                  : Colors.grey.shade300,
+              width: 22,
               borderRadius: BorderRadius.circular(4),
             ),
           ],
@@ -1369,21 +1528,21 @@ String _formatTimeOfDay(BuildContext context, TimeOfDay time) {
     required String title,
     required List<Widget> children,
   }) {
-    return Card(
+    return ElevatedSurface(
+      tier: ElevationTier.card,
+      borderRadius: BorderRadius.circular(18),
       margin: const EdgeInsets.only(bottom: 20),
-      child: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              title,
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 12),
-            ...children,
-          ],
-        ),
+      padding: const EdgeInsets.all(16.0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 12),
+          ...children,
+        ],
       ),
     );
   }

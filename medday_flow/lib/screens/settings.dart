@@ -1,8 +1,10 @@
 import 'package:medday_flow/providers/auth_provider.dart' as app_auth;
+import 'package:medday_flow/providers/settings_provider.dart';
 import 'package:medday_flow/providers/theme_provider.dart';
 import 'package:medday_flow/providers/medication_provider.dart';
 import 'package:medday_flow/providers/task_provider.dart';
 import 'package:medday_flow/providers/sync_provider.dart';
+import 'package:medday_flow/services/neural_localization_service.dart';
 import 'package:medday_flow/services/personalization_service.dart';
 import 'package:medday_flow/utils/alarm_helper.dart';
 import 'package:medday_flow/utils/native_permission_service.dart';
@@ -13,6 +15,7 @@ import 'package:medday_flow/screens/sync_integrations_page.dart';
 import 'package:medday_flow/screens/legal_view.dart';
 import 'package:medday_flow/services/native_siri_service.dart';
 import 'package:medday_flow/widgets/ad_banner_widget.dart';
+import 'package:medday_flow/widgets/app_elevation.dart';
 import 'package:medday_flow/widgets/premium_animations.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -42,6 +45,7 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _iosNotifGranted = false;
 
   bool _loadingPerms = true;
+  bool _maskWidgetMedNames = false;
 
   @override
   void initState() {
@@ -60,6 +64,8 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.reload();
+      _maskWidgetMedNames =
+          prefs.getBool(NativeSiriService.prefsKeyMaskWidgetMedNames) ?? false;
     } catch (_) {}
 
     await Future.wait([
@@ -694,22 +700,10 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Widget _buildSettingsCard({required List<Widget> children, required bool isDark}) {
     return Container(
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+      decoration: AppElevation.decoration(
+        context,
+        ElevationTier.card,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: isDark ? Colors.white.withValues(alpha: 0.08) : const Color(0xFFE2E8F0),
-          width: 1.0,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: isDark
-                ? Colors.black.withValues(alpha: 0.2)
-                : const Color(0xFF0F172A).withValues(alpha: 0.04),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
       ),
       child: Material(
         color: Colors.transparent,
@@ -898,16 +892,89 @@ class _SettingsPageState extends State<SettingsPage> {
 
   // ── Main build ────────────────────────────────────────────────────────────
 
+  Future<void> _showLanguagePicker(
+    BuildContext context,
+    SettingsProvider? settingsProvider,
+  ) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetCtx) {
+        final activeCode = settingsProvider?.appLocale?.languageCode;
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  context.tr('Language'),
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: SettingsProvider.supportedLocaleOptions.map((opt) {
+                      final selected = opt.code == activeCode;
+                      return ListTile(
+                        dense: true,
+                        title: Text(
+                          opt.nativeName,
+                          style: TextStyle(
+                            fontWeight:
+                                selected ? FontWeight.w700 : FontWeight.w500,
+                          ),
+                        ),
+                        trailing: selected
+                            ? Icon(
+                                Icons.check_circle_rounded,
+                                color: Theme.of(context).colorScheme.primary,
+                              )
+                            : null,
+                        onTap: () async {
+                          Navigator.pop(sheetCtx);
+                          final targetLocale =
+                              opt.code != null ? Locale(opt.code!) : null;
+                          if (settingsProvider != null) {
+                            await settingsProvider.setAppLocale(targetLocale);
+                          } else {
+                            await NeuralLocalizationService.instance
+                                .setLanguageAndPreWarm(opt.code ?? 'en');
+                          }
+                        },
+                      );
+                    }).toList(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final themeProvider = context.watch<ThemeProvider>();
     final medProvider = context.watch<MedicationProvider>();
+    SettingsProvider? settingsProvider;
+    try {
+      settingsProvider = context.watch<SettingsProvider>();
+    } catch (_) {}
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
       appBar: AppBar(
         automaticallyImplyLeading: !widget.isInsideNavShell,
-        title: const Text('Settings'),
+        title: Text(context.tr('Settings')),
         actions: [
           // Refresh button to re-check all permission states
           if (!_loadingPerms)
@@ -951,6 +1018,31 @@ class _SettingsPageState extends State<SettingsPage> {
                       subtitle: Text(themeProvider.themeModeName),
                       trailing: const Icon(Icons.chevron_right, size: 20),
                       onTap: () => _showThemeDialog(context, themeProvider),
+                    ),
+                    const Divider(height: 1, indent: 56),
+                    ListTile(
+                      leading: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0EA5E9).withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(
+                          Icons.translate_rounded,
+                          color: Color(0xFF0EA5E9),
+                          size: 20,
+                        ),
+                      ),
+                      title: Text(
+                        context.tr('Language'),
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: Text(
+                        settingsProvider?.selectedLanguage ??
+                            context.tr('System Default'),
+                      ),
+                      trailing: const Icon(Icons.chevron_right, size: 20),
+                      onTap: () => _showLanguagePicker(context, settingsProvider),
                     ),
                     const Divider(height: 1, indent: 56),
                     SwitchListTile(
@@ -1055,6 +1147,32 @@ class _SettingsPageState extends State<SettingsPage> {
                       title: const Text('Cloud Sync & Integrations', style: TextStyle(fontWeight: FontWeight.w600)),
                       subtitle: Text(
                         'Google Calendar & Google Tasks',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: isDark ? Colors.white60 : Colors.black54,
+                        ),
+                      ),
+                      trailing: const Icon(Icons.chevron_right, size: 20),
+                      onTap: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (_) => const SyncIntegrationsPage()),
+                        );
+                      },
+                    ),
+                    const Divider(height: 1, indent: 56),
+                    ListTile(
+                      leading: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0EA5E9).withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(Icons.watch_rounded, color: Color(0xFF0284C7), size: 20),
+                      ),
+                      title: const Text('Smartwatch & Wearables', style: TextStyle(fontWeight: FontWeight.w600)),
+                      subtitle: Text(
+                        'Da Fit, CO-FIT, FitCloudPro, Amazfit & Apple Watch',
                         style: TextStyle(
                           fontSize: 12,
                           color: isDark ? Colors.white60 : Colors.black54,
@@ -1179,6 +1297,35 @@ class _SettingsPageState extends State<SettingsPage> {
                         },
                       ),
                       const Divider(indent: 56),
+                      SwitchListTile.adaptive(
+                        secondary: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF0EA5E9).withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Icon(Icons.visibility_off_outlined, color: Color(0xFF0284C7), size: 20),
+                        ),
+                        title: const Text(
+                          'Hide Medication Names on Lock Screen Widgets',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: const Text(
+                          'Masks drug names on Lock Screen widgets while preserving dose times & adherence',
+                        ),
+                        value: _maskWidgetMedNames,
+                        onChanged: (val) async {
+                          final medProvider = context.read<MedicationProvider>();
+                          setState(() => _maskWidgetMedNames = val);
+                          final prefs = await NativePreferencesService.getInstance();
+                          await prefs.setBool(
+                            NativeSiriService.prefsKeyMaskWidgetMedNames,
+                            val,
+                          );
+                          await medProvider.syncSiriSnapshot();
+                        },
+                      ),
+                      const Divider(indent: 56),
                       ListTile(
                         leading: Container(
                           padding: const EdgeInsets.all(8),
@@ -1246,6 +1393,35 @@ class _SettingsPageState extends State<SettingsPage> {
                         subtitle: const Text('Ensure alarms ring on Infinix, Tecno, Xiaomi, Oppo, Vivo, Samsung'),
                         trailing: const Icon(Icons.chevron_right, size: 20),
                         onTap: () => NativeAlarmHelper.showOemOptimizationGuide(context),
+                      ),
+                      const Divider(indent: 56),
+                      SwitchListTile.adaptive(
+                        secondary: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF0EA5E9).withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Icon(Icons.visibility_off_outlined, color: Color(0xFF0284C7), size: 20),
+                        ),
+                        title: const Text(
+                          'Hide Medication Names on Lock Screen Widgets',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: const Text(
+                          'Masks drug names on Lock Screen widgets while preserving dose times & adherence',
+                        ),
+                        value: _maskWidgetMedNames,
+                        onChanged: (val) async {
+                          final medProvider = context.read<MedicationProvider>();
+                          setState(() => _maskWidgetMedNames = val);
+                          final prefs = await NativePreferencesService.getInstance();
+                          await prefs.setBool(
+                            NativeSiriService.prefsKeyMaskWidgetMedNames,
+                            val,
+                          );
+                          await medProvider.syncSiriSnapshot();
+                        },
                       ),
                       const Divider(indent: 56),
                       ListTile(

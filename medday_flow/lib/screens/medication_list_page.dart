@@ -4,16 +4,23 @@ import 'package:medday_flow/providers/care_circle_provider.dart';
 import 'package:medday_flow/screens/care_circle_page.dart';
 import 'package:medday_flow/providers/auth_provider.dart' as app_auth;
 import 'package:medday_flow/providers/medication_provider.dart';
+import 'package:medday_flow/providers/vitals_provider.dart';
 import 'package:medday_flow/screens/add_medication_page.dart';
 import 'package:medday_flow/screens/medication_detail_page.dart';
 import 'package:medday_flow/services/medication_pdf_report_service.dart';
+import 'package:medday_flow/services/neural_localization_service.dart';
 import 'package:medday_flow/utils/medication_model/frequency_and_dosage.dart';
 import 'package:medday_flow/utils/medication_model/medication_intake.dart';
 import 'package:medday_flow/utils/medication_model/medication_model.dart';
+import 'package:medday_flow/widgets/digital_pillbox_view.dart';
 import 'package:medday_flow/widgets/medication_pill_graphic.dart';
 import 'package:medday_flow/widgets/ad_banner_widget.dart';
+import 'package:medday_flow/widgets/app_elevation.dart';
 import 'package:medday_flow/widgets/native_ad_card_widget.dart';
+import 'package:medday_flow/widgets/pill_identifier_sheet.dart';
+import 'package:medday_flow/widgets/post_dose_symptom_widgets.dart';
 import 'package:medday_flow/widgets/premium_animations.dart';
+import 'package:medday_flow/widgets/prn_and_refill_cards.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:medday_flow/services/custom_state_management.dart';
@@ -30,6 +37,7 @@ class _MedicationListPageState extends State<MedicationListPage>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
   late ScrollController _dateStripScrollController;
+  bool _isPillboxView = false;
 
   @override
   void initState() {
@@ -64,6 +72,190 @@ class _MedicationListPageState extends State<MedicationListPage>
     }
   }
 
+  void _openPillIdentifier(MedicationProvider medProvider) {
+    PillIdentifierSheet.show(
+      context,
+      activeMedications: medProvider.medications,
+      onSelectMedication: (med) {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => MedicationDetailPage(medication: med),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildScheduleViewToggleBar(
+    MedicationProvider medProvider,
+    bool isDark,
+  ) {
+    final segmentedControl = Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1E222D) : const Color(0xFFE2E8F0),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: TactilePressScale(
+              onTap: () => setState(() => _isPillboxView = false),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+                decoration: BoxDecoration(
+                  color: !_isPillboxView
+                      ? (isDark ? const Color(0xFF2E3446) : Colors.white)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.view_agenda_outlined,
+                      size: 15,
+                      color: !_isPillboxView
+                          ? const Color(0xFF2563EB)
+                          : (isDark ? Colors.grey.shade400 : Colors.grey.shade600),
+                    ),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          'List View',
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: !_isPillboxView ? FontWeight.w700 : FontWeight.w500,
+                            color: !_isPillboxView
+                                ? (isDark ? Colors.white : const Color(0xFF0F172A))
+                                : (isDark ? Colors.grey.shade400 : Colors.grey.shade600),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: TactilePressScale(
+              onTap: () => setState(() => _isPillboxView = true),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+                decoration: BoxDecoration(
+                  color: _isPillboxView
+                      ? (isDark ? const Color(0xFF2E3446) : Colors.white)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.grid_view_rounded,
+                      size: 15,
+                      color: _isPillboxView
+                          ? const Color(0xFF2563EB)
+                          : (isDark ? Colors.grey.shade400 : Colors.grey.shade600),
+                    ),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          '3D Pillbox',
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: _isPillboxView ? FontWeight.w700 : FontWeight.w500,
+                            color: _isPillboxView
+                                ? (isDark ? Colors.white : const Color(0xFF0F172A))
+                                : (isDark ? Colors.grey.shade400 : Colors.grey.shade600),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final identifyButton = Tooltip(
+      message: 'Identify Loose Pill',
+      child: TactilePressScale(
+        onTap: () => _openPillIdentifier(medProvider),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+          decoration: BoxDecoration(
+            color: const Color(0xFF2563EB).withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: const Color(0xFF2563EB).withValues(alpha: 0.35),
+            ),
+          ),
+          child: const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.manage_search_rounded,
+                size: 16,
+                color: Color(0xFF2563EB),
+              ),
+              SizedBox(width: 4),
+              Text(
+                'Identify Pill',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF2563EB),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isCompact = constraints.maxWidth < 310 ||
+              MediaQuery.textScalerOf(context).scale(1.0) > 1.15 &&
+                  constraints.maxWidth < 340;
+          if (isCompact) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                segmentedControl,
+                const SizedBox(height: 8),
+                Align(alignment: Alignment.centerRight, child: identifyButton),
+              ],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: segmentedControl),
+              const SizedBox(width: 8),
+              identifyButton,
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final medProvider = context.watch<MedicationProvider>();
@@ -77,11 +269,16 @@ class _MedicationListPageState extends State<MedicationListPage>
         automaticallyImplyLeading: !widget.isInsideNavShell,
         elevation: 0,
         backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-        title: const Text(
-          'Medications',
-          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 22),
+        title: Text(
+          context.tr('Medications'),
+          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 22),
         ),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.manage_search_rounded),
+            tooltip: 'Identify Loose Pill',
+            onPressed: () => _openPillIdentifier(medProvider),
+          ),
           IconButton(
             icon: const Icon(Icons.today_rounded),
             tooltip: 'Go to Today',
@@ -327,6 +524,10 @@ class _MedicationListPageState extends State<MedicationListPage>
     final totalDoses = medProvider.totalIntakesCount;
     final dueNow = medProvider.dueNowIntakes;
     final isToday = medProvider.isSelectedDateToday;
+    final lowStockAlerts = isToday ? medProvider.lowStockMedications() : const <RefillForecast>[];
+    final prnSchedules = medProvider.schedules
+        .where((s) => s.frequency == MedicationFrequency.asNeeded && s.medication.isActive)
+        .toList();
 
     return RefreshIndicator(
       onRefresh: () async {
@@ -356,13 +557,59 @@ class _MedicationListPageState extends State<MedicationListPage>
                   const SizedBox(height: 12),
                   _buildUpNextBanner(medProvider, isDark),
                 ],
-                const SizedBox(height: 16),
+                if (lowStockAlerts.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  ...lowStockAlerts.map((f) => RefillDueAlertCard(forecast: f)),
+                ],
+                if (isToday && prnSchedules.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  ...prnSchedules.map(
+                    (s) => PrnMedicationCard(
+                      schedule: s,
+                      medProvider: medProvider,
+                      isReadOnly: medProvider.isCurrentProfileReadOnly,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                _buildScheduleViewToggleBar(medProvider, isDark),
+                const SizedBox(height: 12),
               ],
             ),
           ),
           if (totalDoses == 0)
             SliverToBoxAdapter(
               child: _buildEmptyScheduleCard(medProvider, isDark),
+            )
+          else if (_isPillboxView)
+            SliverToBoxAdapter(
+              child: DigitalPillboxView(
+                intakesByWindow: timeGroups,
+                isReadOnly: medProvider.isCurrentProfileReadOnly,
+                onLogIntake: (intake) async {
+                  await medProvider.markIntake(
+                    intake: intake,
+                    status: IntakeStatus.taken,
+                    actualTime: DateTime.now(),
+                  );
+                  if (!mounted) return;
+                  showPostDoseCheckInBanner(
+                    context,
+                    medication: intake.schedule.medication,
+                    medProvider: medProvider,
+                  );
+                },
+                onInspectIntake: (intake) {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => MedicationDetailPage(
+                        medication: intake.schedule.medication,
+                      ),
+                    ),
+                  );
+                },
+              ),
             )
           else
             _buildVirtualizedTimeSectionsSliver(timeGroups, medProvider, isDark),
@@ -457,13 +704,11 @@ class _MedicationListPageState extends State<MedicationListPage>
           color: isDark ? Colors.purple.shade700 : Colors.purple.shade300,
           width: 1.5,
         ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.purple.withValues(alpha: isDark ? 0.2 : 0.1),
-            blurRadius: 10,
-            offset: const Offset(0, 3),
-          ),
-        ],
+        boxShadow: AppElevation.shadows(
+          context,
+          ElevationTier.hero,
+          accentColor: Colors.purple,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -508,7 +753,7 @@ class _MedicationListPageState extends State<MedicationListPage>
           ),
           const SizedBox(height: 12),
           ...dueNow.map((intake) {
-            final med = intake.schedule.medication;
+            final med = medProvider.resolveMedicationForIntake(intake);
             final medColor = _parseColor(med.color);
             final timeStr = DateFormat('h:mm a').format(intake.scheduledTime);
             return Container(
@@ -608,11 +853,17 @@ class _MedicationListPageState extends State<MedicationListPage>
                     ),
                     onPressed: medProvider.isCurrentProfileReadOnly
                         ? null
-                        : () {
-                            medProvider.markIntake(
+                        : () async {
+                            await medProvider.markIntake(
                               intake: intake,
                               status: IntakeStatus.taken,
                               actualTime: DateTime.now(),
+                            );
+                            if (!mounted) return;
+                            showPostDoseCheckInBanner(
+                              context,
+                              medication: intake.schedule.medication,
+                              medProvider: medProvider,
                             );
                           },
                     child: Text(
@@ -841,13 +1092,11 @@ class _MedicationListPageState extends State<MedicationListPage>
           end: Alignment.bottomRight,
         ),
         borderRadius: BorderRadius.circular(20),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.blueAccent.withValues(alpha: 0.2),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        boxShadow: AppElevation.shadows(
+          context,
+          ElevationTier.hero,
+          accentColor: Colors.blueAccent,
+        ),
       ),
       child: Row(
         children: [
@@ -949,7 +1198,7 @@ class _MedicationListPageState extends State<MedicationListPage>
     MedicationProvider medProvider,
     bool isDark,
   ) {
-    final med = intake.schedule.medication;
+    final med = medProvider.resolveMedicationForIntake(intake);
     final medColor = _parseColor(med.color);
     final timeStr = DateFormat('h:mm a').format(intake.scheduledTime);
     final isTaken = intake.status == IntakeStatus.taken;
@@ -966,22 +1215,11 @@ class _MedicationListPageState extends State<MedicationListPage>
       },
       child: Container(
         margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-        decoration: BoxDecoration(
-          color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+        decoration: AppElevation.decoration(
+          context,
+          isTaken ? ElevationTier.recessed : ElevationTier.card,
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: isTaken
-                ? Colors.green.withValues(alpha: 0.3)
-                : (isDark ? Colors.white.withValues(alpha: 0.08) : const Color(0xFFE2E8F0)),
-            width: 1.0,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.03),
-              blurRadius: 8,
-              offset: const Offset(0, 2),
-            ),
-          ],
+          accentColor: isTaken ? Colors.green : null,
         ),
         child: Padding(
           padding: const EdgeInsets.all(14.0),
@@ -1276,11 +1514,17 @@ class _MedicationListPageState extends State<MedicationListPage>
                         ),
                         elevation: 0,
                       ),
-                      onPressed: () {
-                        medProvider.markIntake(
+                      onPressed: () async {
+                        await medProvider.markIntake(
                           intake: intake,
                           status: IntakeStatus.taken,
                           actualTime: DateTime.now(),
+                        );
+                        if (!mounted) return;
+                        showPostDoseCheckInBanner(
+                          context,
+                          medication: intake.schedule.medication,
+                          medProvider: medProvider,
                         );
                       },
                       child: const Row(
@@ -1555,11 +1799,19 @@ class _MedicationListPageState extends State<MedicationListPage>
                           } catch (_) {}
                         }
                         if (context.mounted) {
+                          VitalsProvider? vitalsProvider;
+                          try {
+                            vitalsProvider = context.read<VitalsProvider>();
+                          } catch (_) {}
                           await MedicationPdfReportService.exportPdfReport(
                             context: context,
                             medication: med,
                             history: history,
                             schedule: schedule,
+                            symptomLogs: medProvider
+                                .symptomLogsForMedication(med.medicationId),
+                            vitalsSnapshot: vitalsProvider?.snapshot,
+                            vitalReadings: vitalsProvider?.history ?? const [],
                             userName: auth.user?.displayName,
                             userEmail: auth.user?.email,
                           );

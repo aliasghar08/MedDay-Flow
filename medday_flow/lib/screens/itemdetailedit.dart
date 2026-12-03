@@ -8,7 +8,9 @@ import 'package:medday_flow/utils/alarm_helper.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:medday_flow/utils/catalog.dart';
+import 'package:medday_flow/utils/notification_formatter.dart';
 import 'package:medday_flow/widgets/ad_banner_widget.dart';
+import 'package:medday_flow/widgets/task_notification_card.dart';
 import 'package:intl/intl.dart';
 
 // Add this enum (same as in AddTaskPage)
@@ -99,6 +101,12 @@ class _EditTaskPageState extends State<EditTaskPage> {
   final ValueNotifier<bool> _showCustomDaysNotifier = ValueNotifier(false);
 
   bool _isSaving = false;
+  bool _remindersEnabled = false;
+  List<String> _notificationTimeSlots = [];
+  List<int> _notificationDays = [];
+  int _reminderLeadMinutes = 0;
+  bool _isHighUrgencyAlert = false;
+  String _recurrenceKey = 'none';
   @override
   void initState() {
     super.initState();
@@ -143,7 +151,23 @@ class _EditTaskPageState extends State<EditTaskPage> {
 
     // Show custom days selector if needed
     _showCustomDaysNotifier.value =
-        _notificationRecurrenceNotifier.value == NotificationRecurrence.custom;
+        recurrence == NotificationRecurrence.custom;
+
+    _notificationTimeSlots = List<String>.from(widget.task.sortedNotificationTimeSlots);
+    _notificationDays = List<int>.from(widget.task.notificationDays);
+    _reminderLeadMinutes = widget.task.reminderLeadMinutes;
+    _isHighUrgencyAlert = widget.task.isHighUrgencyAlert;
+    _remindersEnabled = _notificationTimeSlots.isNotEmpty ||
+        recurrence != NotificationRecurrence.none;
+    if (recurrence == NotificationRecurrence.daily) {
+      _recurrenceKey = 'daily';
+    } else if (recurrence == NotificationRecurrence.custom) {
+      final isWeekdays = _notificationDays.length == 5 &&
+          _notificationDays.every((d) => d >= 1 && d <= 5);
+      _recurrenceKey = isWeekdays ? 'weekdays' : 'custom';
+    } else {
+      _recurrenceKey = 'none';
+    }
   }
 
   @override
@@ -229,6 +253,7 @@ class _EditTaskPageState extends State<EditTaskPage> {
     );
   }
 
+  // ignore: unused_element
   Future<void> _pickRecurringTime() async {
     final pickedTime = await showTimePicker(
       context: context,
@@ -240,6 +265,7 @@ class _EditTaskPageState extends State<EditTaskPage> {
     }
   }
 
+  // ignore: unused_element
   Future<void> _pickNotificationTime() async {
     final now = DateTime.now();
     final taskDate = _selectedDateNotifier.value;
@@ -383,6 +409,7 @@ class _EditTaskPageState extends State<EditTaskPage> {
   }
 
   // 🚀 NEW: Calculate next recurring notifications
+  // ignore: unused_element
   List<DateTime> _calculateNextRecurringNotifications(
     DateTime? taskDate,
     int count,
@@ -506,74 +533,120 @@ class _EditTaskPageState extends State<EditTaskPage> {
     await NativeAlarmHelper.cancelAlarmsForTask(taskId);
     await NativeAlarmHelper.cancelAlarmById(widget.task.docId.hashCode & 0x7FFFFFFF);
 
+    if (!_remindersEnabled || _notificationTimeSlots.isEmpty) {
+      return;
+    }
+
+    final baseDate = (selectedDate ?? now).toLocal();
+    final totalSlots = _notificationTimeSlots.length;
+    final tempTask = widget.task.copyWith(
+      title: title,
+      detail: _detailController.text.trim(),
+      date: baseDate,
+      priority: _isHighUrgencyAlert ? 'high' : widget.task.priority,
+      notificationRecurrence: _notificationRecurrenceNotifier.value.name,
+      notificationTimeSlots: _notificationTimeSlots,
+      notificationDays: _notificationDays,
+      reminderLeadMinutes: _reminderLeadMinutes,
+      isHighUrgencyAlert: _isHighUrgencyAlert,
+    );
+
     // Schedule new notifications based on type
     if (_notificationRecurrenceNotifier.value != NotificationRecurrence.none) {
-      // Schedule recurring notifications
-      final recurringTimes = _calculateNextRecurringNotifications(
-        selectedDate,
-        10,
-      );
+      final targetDays = _recurrenceKey == 'custom' || _recurrenceKey == 'weekdays'
+          ? (_notificationDays.isEmpty ? [1, 2, 3, 4, 5, 6, 7] : _notificationDays)
+          : const [0];
 
-      for (final notificationTime in recurringTimes) {
-        if (notificationTime.isAfter(now)) {
+      for (int slotIndex = 0; slotIndex < totalSlots; slotIndex++) {
+        final slot = _notificationTimeSlots[slotIndex];
+        final tod = Task.parseHhMm(slot) ?? const TimeOfDay(hour: 9, minute: 0);
+        final formatted = NotificationFormatter.formatDailyTask(
+          task: tempTask,
+          slotHhMm: slot,
+          slotIndex: slotIndex,
+          totalSlots: totalSlots,
+        );
+
+        for (final dayCode in targetDays) {
+          final dayKey = dayCode == 0 ? 'daily' : 'd$dayCode';
+          final alarmId = NotificationFormatter.androidSlotId(taskId, slotIndex, dayKey);
+          final iosId = NotificationFormatter.iosSlotIdentifier(taskId, slotIndex, dayKey);
+          DateTime trigger = DateTime(
+            baseDate.year,
+            baseDate.month,
+            baseDate.day,
+            tod.hour,
+            tod.minute,
+          ).subtract(Duration(minutes: _reminderLeadMinutes));
+          while (!trigger.isAfter(now) ||
+              (dayCode > 0 && trigger.weekday != dayCode)) {
+            trigger = trigger.add(const Duration(days: 1));
+          }
+
           try {
             await NativeAlarmHelper.scheduleHybridAlarm(
-              id: generateNotificationId(taskId, notificationTime),
-              title: 'Task Reminder: $title',
-              body:
-                  selectedDate != null
-                      ? '$title is due at ${DateFormat.jm().format(selectedDate)}'
-                      : '$title reminder',
-              dateTime: notificationTime,
+              id: alarmId,
+              title: formatted.title,
+              body: '${formatted.subtitle}\n${formatted.body}',
+              dateTime: trigger,
               payload: {
-                'type': 'alarm',
+                'type': 'task',
+                'alarmId': alarmId,
+                'iosRequestId': iosId,
                 'taskId': taskId,
-                'title': title,
-                'body':
-                    selectedDate != null
-                        ? '$title is due at ${DateFormat.jm().format(selectedDate)}'
-                        : '$title reminder',
-                'recurrence': _notificationRecurrenceNotifier.value.name,
-                'recurrenceTime': {
-                  'hour': _recurringTimeNotifier.value.hour,
-                  'minute': _recurringTimeNotifier.value.minute,
-                },
-                'selectedDays': _selectedDaysNotifier.value,
+                'title': formatted.title,
+                'subtitle': formatted.subtitle,
+                'body': formatted.body,
+                'categoryIdentifier': formatted.categoryIdentifier,
+                'recurrence': _recurrenceKey,
+                'weekday': dayCode > 0 ? dayCode : null,
+                'repeats': true,
               },
             );
-            debugPrint("✅ Recurring alarm scheduled for: $notificationTime");
           } catch (e) {
-            debugPrint("❌ Failed to schedule recurring alarm: $e");
+            debugPrint("❌ Failed to schedule recurring slot $slot: $e");
           }
         }
       }
     } else {
-      // Schedule single notifications
-      for (final notificationTime in _notificationTimesNotifier.value) {
-        if (notificationTime.isAfter(now)) {
-          try {
-            await NativeAlarmHelper.scheduleHybridAlarm(
-              id: generateNotificationId(taskId, notificationTime),
-              title: 'Task Reminder: $title',
-              body:
-                  selectedDate != null
-                      ? '$title is due at ${DateFormat.jm().format(selectedDate)}'
-                      : '$title reminder',
-              dateTime: notificationTime,
-              payload: {
-                'type': 'alarm',
-                'taskId': taskId,
-                'title': title,
-                'body':
-                    selectedDate != null
-                        ? '$title is due at ${DateFormat.jm().format(selectedDate)}'
-                        : '$title reminder',
-              },
-            );
-            debugPrint("✅ Single alarm scheduled for: $notificationTime");
-          } catch (e) {
-            debugPrint("❌ Failed to schedule single alarm: $e");
-          }
+      for (int slotIndex = 0; slotIndex < totalSlots; slotIndex++) {
+        final slot = _notificationTimeSlots[slotIndex];
+        final tod = Task.parseHhMm(slot) ?? const TimeOfDay(hour: 9, minute: 0);
+        final trigger = DateTime(
+          baseDate.year,
+          baseDate.month,
+          baseDate.day,
+          tod.hour,
+          tod.minute,
+        ).subtract(Duration(minutes: _reminderLeadMinutes));
+        if (!trigger.isAfter(now)) continue;
+
+        final formatted = NotificationFormatter.formatOneTimeTask(
+          task: tempTask,
+          slotHhMm: slot,
+        );
+        final alarmId = NotificationFormatter.androidSlotId(taskId, slotIndex, 'once');
+        final iosId = NotificationFormatter.iosSlotIdentifier(taskId, slotIndex, 'once');
+        try {
+          await NativeAlarmHelper.scheduleHybridAlarm(
+            id: alarmId,
+            title: formatted.title,
+            body: '${formatted.subtitle}\n${formatted.body}',
+            dateTime: trigger,
+            payload: {
+              'type': 'task',
+              'alarmId': alarmId,
+              'iosRequestId': iosId,
+              'taskId': taskId,
+              'title': formatted.title,
+              'subtitle': formatted.subtitle,
+              'body': formatted.body,
+              'categoryIdentifier': formatted.categoryIdentifier,
+              'repeats': false,
+            },
+          );
+        } catch (e) {
+          debugPrint("❌ Failed to schedule single slot $slot: $e");
         }
       }
     }
@@ -688,7 +761,16 @@ class _EditTaskPageState extends State<EditTaskPage> {
           'minute': _recurringTimeNotifier.value.minute,
         },
         selectedDays: _selectedDaysNotifier.value,
+        notificationTimeSlots: _remindersEnabled ? _notificationTimeSlots : const [],
+        notificationDays: _notificationDays,
+        reminderLeadMinutes: _reminderLeadMinutes,
+        isHighUrgencyAlert: _isHighUrgencyAlert,
       );
+      updateData['notificationTimeSlots'] =
+          _remindersEnabled ? _notificationTimeSlots : [];
+      updateData['notificationDays'] = _notificationDays;
+      updateData['reminderLeadMinutes'] = _reminderLeadMinutes;
+      updateData['isHighUrgencyAlert'] = _isHighUrgencyAlert;
 
       // Write-once guard: if no task fields changed and no edit note was added, skip Firestore write & sync
       if (TaskProvider.areTaskFieldsEqual(widget.task, optimisticTask) &&
@@ -802,313 +884,84 @@ class _EditTaskPageState extends State<EditTaskPage> {
 
   // ✅ NEW: Build recurring notification section
   Widget _buildRecurringNotificationSection() {
-    return Card(
-      elevation: 2,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              "Notification Schedule",
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                color: Colors.grey,
-              ),
-            ),
-            const SizedBox(height: 12),
-
-            // Recurrence Type Selection
-            ValueListenableBuilder<NotificationRecurrence>(
-              valueListenable: _notificationRecurrenceNotifier,
-              builder: (_, recurrence, _) {
-                return DropdownButtonFormField<NotificationRecurrence>(
-                  initialValue: recurrence,
-                  isExpanded: true,
-                  decoration: InputDecoration(
-                    labelText: "How often?",
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-                  ),
-                  items:
-                      NotificationRecurrence.values.map((recurrence) {
-                        return DropdownMenuItem(
-                          value: recurrence,
-                          child: Row(
-                            children: [
-                              Icon(
-                                recurrence.icon,
-                                color: recurrence.color,
-                                size: 20,
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Text(
-                                  recurrence.label,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(color: recurrence.color),
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
-                      }).toList(),
-                  onChanged: (newRecurrence) {
-                    if (newRecurrence != null) {
-                      _notificationRecurrenceNotifier.value = newRecurrence;
-                      _showCustomDaysNotifier.value =
-                          newRecurrence == NotificationRecurrence.custom;
-                      // Clear single notifications if switching to recurring
-                      if (newRecurrence != NotificationRecurrence.none) {
-                        _notificationTimesNotifier.value = [];
-                      }
-                    }
-                  },
-                );
-              },
-            ),
-
-            const SizedBox(height: 16),
-
-            // Time Picker for Recurring Notifications
-            ValueListenableBuilder<NotificationRecurrence>(
-              valueListenable: _notificationRecurrenceNotifier,
-              builder: (_, recurrence, _) {
-                if (recurrence == NotificationRecurrence.none) {
-                  return const SizedBox.shrink();
-                }
-
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      "Notification Time:",
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    ValueListenableBuilder<TimeOfDay>(
-                      valueListenable: _recurringTimeNotifier,
-                      builder: (_, time, _) {
-                        return InkWell(
-                          onTap: _pickRecurringTime,
-                          child: Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: Colors.grey[50],
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: Colors.grey[300]!),
-                            ),
-                            child: Row(
-                              children: [
-                                const Icon(
-                                  Icons.access_time,
-                                  color: Colors.grey,
-                                ),
-                                const SizedBox(width: 12),
-                                Text(
-                                  _formatTimeOfDay(time),
-                                  style: const TextStyle(fontSize: 16),
-                                ),
-                                const Spacer(),
-                                const Icon(Icons.edit, color: Colors.grey),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      "Next 10 occurrences will be scheduled",
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Colors.grey[600],
-                        fontStyle: FontStyle.italic,
-                      ),
-                    ),
-                  ],
-                );
-              },
-            ),
-
-            // Custom Days Selector
-            ValueListenableBuilder<bool>(
-              valueListenable: _showCustomDaysNotifier,
-              builder: (_, showCustomDays, _) {
-                if (!showCustomDays) return const SizedBox.shrink();
-
-                return Column(
-                  children: [
-                    const SizedBox(height: 16),
-                    _buildCustomDaysSelector(),
-                  ],
-                );
-              },
-            ),
-
-            // Single Notifications (only when recurrence is "none")
-            ValueListenableBuilder<NotificationRecurrence>(
-              valueListenable: _notificationRecurrenceNotifier,
-              builder: (_, recurrence, _) {
-                if (recurrence != NotificationRecurrence.none) {
-                  return const SizedBox.shrink();
-                }
-
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const SizedBox(height: 16),
-                    const Text(
-                      "Single Notifications:",
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    ValueListenableBuilder<List<DateTime>>(
-                      valueListenable: _notificationTimesNotifier,
-                      builder: (_, times, _) {
-                        if (times.isEmpty) {
-                          return const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 8),
-                            child: Text(
-                              "No notifications added",
-                              style: TextStyle(
-                                color: Colors.grey,
-                                fontStyle: FontStyle.italic,
-                              ),
-                            ),
-                          );
-                        } else {
-                          return Column(
-                            children: [
-                              SizedBox(
-                                height: times.length > 3 ? 200 : null,
-                                child: ListView.builder(
-                                  shrinkWrap: true,
-                                  physics:
-                                      times.length > 3
-                                          ? null
-                                          : const NeverScrollableScrollPhysics(),
-                                  itemCount: times.length,
-                                  itemBuilder: (_, index) {
-                                    final time = times[index];
-                                    return Card(
-                                      margin: const EdgeInsets.symmetric(
-                                        vertical: 4,
-                                      ),
-                                      elevation: 1,
-                                      child: ListTile(
-                                        leading: Icon(
-                                          Icons.notifications_active,
-                                          color: _getTaskTypeColor(),
-                                        ),
-                                        title: Text(
-                                          DateFormat(
-                                            'MMM d, yyyy',
-                                          ).format(time),
-                                          style: const TextStyle(
-                                            fontWeight: FontWeight.w500,
-                                          ),
-                                        ),
-                                        subtitle: Text(
-                                          DateFormat('h:mm a').format(time),
-                                        ),
-                                        trailing: IconButton(
-                                          icon: const Icon(
-                                            Icons.delete,
-                                            color: Colors.red,
-                                          ),
-                                          onPressed:
-                                              () =>
-                                                  removeNotificationTime(time),
-                                        ),
-                                      ),
-                                    );
-                                  },
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                            ],
-                          );
-                        }
-                      },
-                    ),
-                    SizedBox(
-                      width: double.infinity,
-                      child: OutlinedButton.icon(
-                        onPressed: _pickNotificationTime,
-                        icon: const Icon(Icons.add_alert),
-                        label: const Text("Add Single Notification"),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                        ),
-                      ),
-                    ),
-                  ],
-                );
-              },
-            ),
-
-            // ✅ NEW: Show current recurrence description
-            ValueListenableBuilder<NotificationRecurrence>(
-              valueListenable: _notificationRecurrenceNotifier,
-              builder: (_, recurrence, _) {
-                if (recurrence == NotificationRecurrence.none) {
-                  return const SizedBox.shrink();
-                }
-
-                return Column(
-                  children: [
-                    const SizedBox(height: 16),
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: recurrence.color.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: recurrence.color.withValues(alpha: 0.3),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            recurrence.icon,
-                            color: recurrence.color,
-                            size: 20,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              _getRecurrenceDescription(),
-                              style: TextStyle(
-                                color: recurrence.color,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ],
-        ),
-      ),
+    return TaskNotificationCard(
+      enabled: _remindersEnabled,
+      timeSlots: _notificationTimeSlots,
+      recurrence: _recurrenceKey,
+      customDays: _notificationDays,
+      leadMinutes: _reminderLeadMinutes,
+      isHighUrgency: _isHighUrgencyAlert,
+      previewTitle: _titleController.text,
+      previewCategoryTag: widget.task.categoryTag,
+      previewEstimatedMinutes: widget.task.estimatedMinutes,
+      previewNotes: _detailController.text,
+      onToggleEnabled: (val) {
+        setState(() {
+          _remindersEnabled = val;
+          if (!val) {
+            _notificationRecurrenceNotifier.value = NotificationRecurrence.none;
+          }
+        });
+      },
+      onTimeSlotsChanged: (slots) {
+        setState(() {
+          _notificationTimeSlots = slots;
+          if (slots.isNotEmpty) {
+            final first = Task.parseHhMm(slots.first);
+            if (first != null) _recurringTimeNotifier.value = first;
+          }
+          final base = (_selectedDateNotifier.value ?? DateTime.now()).toLocal();
+          _notificationTimesNotifier.value = slots.map((s) {
+            final tod = Task.parseHhMm(s) ?? const TimeOfDay(hour: 9, minute: 0);
+            return DateTime(base.year, base.month, base.day, tod.hour, tod.minute);
+          }).toList();
+        });
+      },
+      onRecurrenceChanged: (recKey) {
+        setState(() {
+          _recurrenceKey = recKey;
+          if (recKey == 'daily') {
+            _notificationRecurrenceNotifier.value = NotificationRecurrence.daily;
+            _showCustomDaysNotifier.value = false;
+          } else if (recKey == 'weekdays') {
+            _notificationRecurrenceNotifier.value = NotificationRecurrence.custom;
+            _notificationDays = [1, 2, 3, 4, 5];
+            final map = Map<String, bool>.from(_selectedDaysNotifier.value);
+            for (int d = 1; d <= 7; d++) {
+              map['$d'] = d <= 5;
+            }
+            _selectedDaysNotifier.value = map;
+            _showCustomDaysNotifier.value = false;
+          } else if (recKey == 'custom') {
+            _notificationRecurrenceNotifier.value = NotificationRecurrence.custom;
+            _showCustomDaysNotifier.value = true;
+          } else {
+            _notificationRecurrenceNotifier.value = NotificationRecurrence.none;
+            _showCustomDaysNotifier.value = false;
+          }
+        });
+      },
+      onCustomDaysChanged: (days) {
+        setState(() {
+          _notificationDays = days;
+          final map = Map<String, bool>.from(_selectedDaysNotifier.value);
+          for (int d = 1; d <= 7; d++) {
+            map['$d'] = days.contains(d);
+          }
+          _selectedDaysNotifier.value = map;
+        });
+      },
+      onLeadMinutesChanged: (mins) {
+        setState(() => _reminderLeadMinutes = mins);
+      },
+      onHighUrgencyChanged: (urgent) {
+        setState(() => _isHighUrgencyAlert = urgent);
+      },
     );
   }
 
   // ✅ NEW: Build custom days selector
+  // ignore: unused_element
   Widget _buildCustomDaysSelector() {
     final days = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
 

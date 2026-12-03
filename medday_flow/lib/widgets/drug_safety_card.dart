@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:medday_flow/models/drug_interaction_model.dart';
+import 'package:medday_flow/widgets/app_elevation.dart';
 
 /// Non-blocking, evidence-based Drug Interaction & Timing Safety Card.
 class DrugSafetyCard extends StatelessWidget {
@@ -28,17 +29,13 @@ class DrugSafetyCard extends StatelessWidget {
       ),
     );
 
-    final borderColor = primaryAlert.badgeColor.withValues(alpha: isDark ? 0.4 : 0.3);
-    final bgColor = isDark
-        ? primaryAlert.badgeColor.withValues(alpha: 0.12)
-        : primaryAlert.badgeBgColor;
-
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 10),
-      decoration: BoxDecoration(
-        color: bgColor,
+      decoration: AppElevation.decoration(
+        context,
+        ElevationTier.hero,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: borderColor, width: 1.2),
+        accentColor: primaryAlert.badgeColor,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

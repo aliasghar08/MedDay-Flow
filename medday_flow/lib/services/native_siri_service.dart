@@ -28,8 +28,75 @@ class FocusFilterConfig {
 /// Service bridging native iOS Siri AppIntents, Apple Shortcuts, Focus Filters,
 /// and CoreSpotlight search to Flutter.
 class NativeSiriService {
+  static const String appGroupIdentifier = 'group.com.dartnexuslab.meddayflow';
+  static const String prefsKeyMaskWidgetMedNames = 'maskWidgetMedNames';
+
   static const MethodChannel _defaultChannel =
       MethodChannel('daily_planner/native_siri');
+
+  /// Returns a privacy-safe label for Lock Screen / companion widgets.
+  static String formatLockScreenMedName(
+    String name, {
+    required bool maskWidgetMedNames,
+  }) {
+    if (maskWidgetMedNames) {
+      return 'Scheduled Medication';
+    }
+    return name;
+  }
+
+  /// Builds the serialized snapshot payload shared with App Group UserDefaults,
+  /// WidgetKit, Live Activities, and WatchConnectivity.
+  static Map<String, dynamic> buildSnapshotPayload({
+    List<Map<String, dynamic>>? medications,
+    String? dueNextId,
+    String? dueNextName,
+    String? dueNextDosage,
+    String? dueNextTime,
+    String? dueNextSafety,
+    String? dueNextColor,
+    String? dueNextShape,
+    required int remainingCount,
+    int takenCount = 0,
+    int totalCount = 0,
+    double adherenceRate = 0.0,
+    String? dependentName,
+    bool maskWidgetMedNames = false,
+    List<Map<String, dynamic>>? tasks,
+    List<Map<String, dynamic>>? topTasks,
+    int completedTaskCount = 0,
+    int totalTodayTaskCount = 0,
+    int upcomingAdvanceTaskCount = 0,
+    String? upNextTaskId,
+    String? upNextTaskTitle,
+    String? upNextTaskDue,
+  }) {
+    return {
+      'appGroupId': appGroupIdentifier,
+      'medications': medications ?? [],
+      'dueNextId': dueNextId,
+      'dueNextName': dueNextName,
+      'dueNextDosage': dueNextDosage,
+      'dueNextTime': dueNextTime,
+      'dueNextSafety': dueNextSafety,
+      'dueNextColor': dueNextColor,
+      'dueNextShape': dueNextShape,
+      'remainingCount': remainingCount,
+      'takenCount': takenCount,
+      'totalCount': totalCount,
+      'adherenceRate': adherenceRate,
+      'dependentName': dependentName,
+      'maskWidgetMedNames': maskWidgetMedNames,
+      'tasks': tasks ?? [],
+      'topTasks': topTasks ?? [],
+      'completedTaskCount': completedTaskCount,
+      'totalTodayTaskCount': totalTodayTaskCount,
+      'upcomingAdvanceTaskCount': upcomingAdvanceTaskCount,
+      'upNextTaskId': upNextTaskId,
+      'upNextTaskTitle': upNextTaskTitle,
+      'upNextTaskDue': upNextTaskDue,
+    };
+  }
 
   @visibleForTesting
   static MethodChannel channel = _defaultChannel;
@@ -204,12 +271,15 @@ class NativeSiriService {
     String? dueNextTime,
     String? dueNextSafety,
     String? dueNextColor,
+    String? dueNextShape,
     required int remainingCount,
     int takenCount = 0,
     int totalCount = 0,
     double adherenceRate = 0.0,
     String? dependentName,
+    bool maskWidgetMedNames = false,
     List<Map<String, dynamic>>? tasks,
+    List<Map<String, dynamic>>? topTasks,
     int completedTaskCount = 0,
     int totalTodayTaskCount = 0,
     int upcomingAdvanceTaskCount = 0,
@@ -217,30 +287,68 @@ class NativeSiriService {
     String? upNextTaskTitle,
     String? upNextTaskDue,
   }) async {
+    if (!isTesting && !kIsWeb && Platform.isAndroid) {
+      try {
+        const alarmChannel = MethodChannel('com.example.daily_planner/alarm');
+        final payload = buildSnapshotPayload(
+          medications: medications,
+          dueNextId: dueNextId,
+          dueNextName: dueNextName,
+          dueNextDosage: dueNextDosage,
+          dueNextTime: dueNextTime,
+          dueNextSafety: dueNextSafety,
+          dueNextColor: dueNextColor,
+          dueNextShape: dueNextShape,
+          remainingCount: remainingCount,
+          takenCount: takenCount,
+          totalCount: totalCount,
+          adherenceRate: adherenceRate,
+          dependentName: dependentName,
+          maskWidgetMedNames: maskWidgetMedNames,
+          tasks: tasks,
+          topTasks: topTasks,
+          completedTaskCount: completedTaskCount,
+          totalTodayTaskCount: totalTodayTaskCount,
+          upcomingAdvanceTaskCount: upcomingAdvanceTaskCount,
+          upNextTaskId: upNextTaskId,
+          upNextTaskTitle: upNextTaskTitle,
+          upNextTaskDue: upNextTaskDue,
+        );
+        final res =
+            await alarmChannel.invokeMethod<bool>('syncWidgetSnapshot', payload);
+        return res ?? false;
+      } catch (_) {
+        return false;
+      }
+    }
     if (!_isSupportedPlatform) return false;
 
     try {
-      final res = await channel.invokeMethod<bool>('syncSiriSnapshot', {
-        'medications': medications ?? [],
-        'dueNextId': dueNextId,
-        'dueNextName': dueNextName,
-        'dueNextDosage': dueNextDosage,
-        'dueNextTime': dueNextTime,
-        'dueNextSafety': dueNextSafety,
-        'dueNextColor': dueNextColor,
-        'remainingCount': remainingCount,
-        'takenCount': takenCount,
-        'totalCount': totalCount,
-        'adherenceRate': adherenceRate,
-        'dependentName': dependentName,
-        'tasks': tasks ?? [],
-        'completedTaskCount': completedTaskCount,
-        'totalTodayTaskCount': totalTodayTaskCount,
-        'upcomingAdvanceTaskCount': upcomingAdvanceTaskCount,
-        'upNextTaskId': upNextTaskId,
-        'upNextTaskTitle': upNextTaskTitle,
-        'upNextTaskDue': upNextTaskDue,
-      });
+      final payload = buildSnapshotPayload(
+        medications: medications,
+        dueNextId: dueNextId,
+        dueNextName: dueNextName,
+        dueNextDosage: dueNextDosage,
+        dueNextTime: dueNextTime,
+        dueNextSafety: dueNextSafety,
+        dueNextColor: dueNextColor,
+        dueNextShape: dueNextShape,
+        remainingCount: remainingCount,
+        takenCount: takenCount,
+        totalCount: totalCount,
+        adherenceRate: adherenceRate,
+        dependentName: dependentName,
+        maskWidgetMedNames: maskWidgetMedNames,
+        tasks: tasks,
+        topTasks: topTasks,
+        completedTaskCount: completedTaskCount,
+        totalTodayTaskCount: totalTodayTaskCount,
+        upcomingAdvanceTaskCount: upcomingAdvanceTaskCount,
+        upNextTaskId: upNextTaskId,
+        upNextTaskTitle: upNextTaskTitle,
+        upNextTaskDue: upNextTaskDue,
+      );
+      final res = await channel.invokeMethod<bool>('syncSiriSnapshot', payload);
       return res ?? false;
     } on PlatformException catch (e) {
       debugPrint('NativeSiriService.syncSnapshot platform error: $e');
@@ -255,6 +363,20 @@ class NativeSiriService {
 
   /// Drains any offline actions (take, skip, addTask) queued in UserDefaults.
   static Future<List<Map<String, dynamic>>> drainPendingActions() async {
+    if (!isTesting && !kIsWeb && Platform.isAndroid) {
+      try {
+        const alarmChannel = MethodChannel('com.example.daily_planner/alarm');
+        final List? raw =
+            await alarmChannel.invokeListMethod('drainPendingWatchActions');
+        if (raw == null || raw.isEmpty) return [];
+        return raw
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      } catch (_) {
+        return [];
+      }
+    }
     if (!_isSupportedPlatform) return [];
 
     try {
@@ -327,6 +449,7 @@ class NativeSiriService {
 
     int processedCount = 0;
     final Set<String> processedKeys = {};
+    final Set<String> seenTakeMedIds = {};
 
     for (final action in pending) {
       final actionType = action['actionType'] as String? ?? 'take';
@@ -381,12 +504,18 @@ class NativeSiriService {
           processedCount++;
         }
       } else {
-        if (medId != null && medId.isNotEmpty) {
-          final normalizedAction = actionType == 'logDose' ? 'take' : actionType;
-          if (normalizedAction == 'take' &&
-              isDoseAlreadyTaken != null &&
-              isDoseAlreadyTaken(medId)) {
-            continue; // Write-once guard: dose already taken
+        if (medId != null && medId.isNotEmpty && medId != 'test_watch_med') {
+          final normalizedAction =
+              (actionType == 'logDose' || actionType == 'TAKE_DOSE_ACTION')
+                  ? 'take'
+                  : actionType;
+          if (normalizedAction == 'take') {
+            if (!seenTakeMedIds.add(medId)) {
+              continue; // Batch deduplication for same medication
+            }
+            if (isDoseAlreadyTaken != null && isDoseAlreadyTaken(medId)) {
+              continue; // Write-once guard: dose already taken
+            }
           }
           await onDoseAction(medId, normalizedAction, actionTime);
           processedCount++;
@@ -394,6 +523,73 @@ class NativeSiriService {
       }
     }
     return processedCount;
+  }
+
+  /// Starts or updates an iOS 16.1+ Dynamic Island Focus Sprint Live Activity.
+  static Future<bool> startTaskFocusLiveActivity({
+    required String taskId,
+    required String taskTitle,
+    required int durationMinutes,
+  }) async {
+    if (!_isSupportedPlatform) return false;
+    try {
+      final res = await channel.invokeMethod<bool>('startTaskFocusLiveActivity', {
+        'taskId': taskId,
+        'taskTitle': taskTitle,
+        'durationMinutes': durationMinutes,
+      });
+      return res ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Ends any active iOS Focus Sprint Live Activity for [taskId].
+  static Future<bool> endTaskFocusLiveActivity({required String taskId}) async {
+    if (!_isSupportedPlatform) return false;
+    try {
+      final res = await channel.invokeMethod<bool>('endTaskFocusLiveActivity', {
+        'taskId': taskId,
+      });
+      return res ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Fires an immediate test dose notification with watch action buttons
+  /// (`MEDDAY_DOSE_CATEGORY` on iOS ANCS, `Take Now` / `Snooze 15m` on Android).
+  static Future<bool> sendTestWatchNotification({
+    String title = '💊 Test Dose • 20 mg',
+    String body = 'Tap Take Dose or Snooze 15m on your watch to verify alerts.',
+    String medicationId = 'test_watch_med',
+    String medicationName = 'Test Medication',
+  }) async {
+    if (kIsWeb && !isTesting) return false;
+    try {
+      if (isTesting || Platform.isIOS) {
+        final ok = await channel.invokeMethod<bool>('sendTestWatchNotification', {
+          'title': title,
+          'body': body,
+          'medicationId': medicationId,
+          'medicationName': medicationName,
+        });
+        return ok ?? false;
+      }
+      if (Platform.isAndroid) {
+        const alarmChannel = MethodChannel('com.example.daily_planner/alarm');
+        final ok = await alarmChannel.invokeMethod<bool>('showNow', {
+          'id': 999001,
+          'title': title,
+          'body': body,
+          'payload': '{"type":"medication","medicationId":"$medicationId","medicationName":"$medicationName"}',
+        });
+        return ok ?? true;
+      }
+    } catch (e) {
+      debugPrint('⚠️ NativeSiriService.sendTestWatchNotification error: $e');
+    }
+    return false;
   }
 
   /// Legacy helper for backward compatibility with existing tests.

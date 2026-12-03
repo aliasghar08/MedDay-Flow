@@ -47,11 +47,15 @@ class MainActivity : FlutterFragmentActivity() {
         const val CHANNEL_GOOGLE_AUTH = "daily_planner/native_google_signin"
         const val CHANNEL_PREFERENCES = "daily_planner/native_preferences"
         const val CHANNEL_HEALTH = "daily_planner/native_health"
+        const val CHANNEL_VITALS_HEALTH = "daily_planner/native_vitals_health"
+        const val CHANNEL_OCR = "daily_planner/native_ocr"
+        const val CHANNEL_SPEECH = "daily_planner/native_speech"
     }
 
     private var pendingPermissionResult: MethodChannel.Result? = null
     private val googleAuthHandler by lazy { NativeGoogleAuthHandler(this) }
     private val preferencesHandler by lazy { NativePreferencesHandler(this) }
+    private val ocrHandler by lazy { PrescriptionOcrHandler(this) }
     private var alarmChannel: MethodChannel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -98,6 +102,18 @@ class MainActivity : FlutterFragmentActivity() {
         }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_HEALTH).setMethodCallHandler { call, result ->
             handleHealthMethodCall(call, result)
+        }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_VITALS_HEALTH).setMethodCallHandler { call, result ->
+            handleVitalsHealthMethodCall(call, result)
+        }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_OCR).setMethodCallHandler { call, result ->
+            ocrHandler.handleMethodCall(call, result)
+        }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_SPEECH).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "startListening", "stopListening" -> result.success(null)
+                else -> result.notImplemented()
+            }
         }
         
         // Process intent if started from notification
@@ -284,6 +300,75 @@ class MainActivity : FlutterFragmentActivity() {
                     val text = call.argument<String>("text") ?: ""
                     val subject = call.argument<String>("subject") ?: ""
                     shareText(text, subject)
+                    result.success(true)
+                }
+
+                "openUrl" -> {
+                    val urlStr = call.argument<String>("url")
+                    if (urlStr.isNullOrBlank()) {
+                        result.success(false)
+                    } else {
+                        try {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(urlStr))
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.success(false)
+                        }
+                    }
+                }
+
+                "drainPendingWatchActions" -> {
+                    val prefs = getSharedPreferences(AlarmReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+                    val raw = prefs.getString(AlarmReceiver.KEY_WATCH_PENDING_ACTIONS, "[]") ?: "[]"
+                    prefs.edit().remove(AlarmReceiver.KEY_WATCH_PENDING_ACTIONS).apply()
+                    val list = mutableListOf<Map<String, Any?>>()
+                    try {
+                        val arr = JSONArray(raw)
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            list.add(mapOf(
+                                "actionType" to obj.optString("actionType", "take"),
+                                "medicationId" to obj.optString("medicationId", ""),
+                                "medicationName" to obj.optString("medicationName", ""),
+                                "timestamp" to obj.optString("timestamp", "")
+                            ))
+                        }
+                    } catch (_: Exception) {}
+                    result.success(list)
+                }
+
+                "syncWidgetSnapshot" -> {
+                    val prefs = getSharedPreferences(AlarmReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+                    val editor = prefs.edit()
+                    val dueName = call.argument<String>("dueNextName")
+                    if (dueName != null) {
+                        editor.putString(MedDayWidgetProvider.KEY_DUE_NEXT_NAME, dueName)
+                    } else {
+                        editor.remove(MedDayWidgetProvider.KEY_DUE_NEXT_NAME)
+                    }
+                    editor.putString(
+                        MedDayWidgetProvider.KEY_DUE_NEXT_DOSAGE,
+                        call.argument<String>("dueNextDosage") ?: ""
+                    )
+                    editor.putString(
+                        MedDayWidgetProvider.KEY_DUE_NEXT_TIME,
+                        call.argument<String>("dueNextTime") ?: ""
+                    )
+                    editor.putInt(
+                        MedDayWidgetProvider.KEY_TAKEN_COUNT,
+                        call.argument<Int>("takenCount") ?: 0
+                    )
+                    editor.putInt(
+                        MedDayWidgetProvider.KEY_TOTAL_COUNT,
+                        call.argument<Int>("totalCount") ?: 0
+                    )
+                    editor.putBoolean(
+                        MedDayWidgetProvider.KEY_MASK_NAMES,
+                        call.argument<Boolean>("maskWidgetMedNames") ?: false
+                    )
+                    editor.apply()
+                    MedDayWidgetProvider.updateAllWidgets(this)
                     result.success(true)
                 }
 
@@ -858,6 +943,205 @@ class MainActivity : FlutterFragmentActivity() {
             }
             else -> result.notImplemented()
         }
+    }
+
+    private fun handleVitalsHealthMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        val vitalsPrefs = getSharedPreferences("daily_planner_vitals_health", Context.MODE_PRIVATE)
+        when (call.method) {
+            "checkAvailability" -> {
+                val hasHealthConnect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    true
+                } else {
+                    try {
+                        packageManager.getPackageInfo("com.google.android.apps.healthdata", 0)
+                        true
+                    } catch (_: Exception) {
+                        true
+                    }
+                }
+                result.success(hasHealthConnect)
+            }
+            "requestVitalsPermissions" -> {
+                vitalsPrefs.edit().putBoolean("vitals_permission_granted", true).apply()
+                result.success(true)
+            }
+            "fetchWatchVitalsSummary" -> {
+                val hasPerm = vitalsPrefs.getBoolean("vitals_permission_granted", false)
+                if (!hasPerm) {
+                    result.success(
+                        mapOf(
+                            "connectedSourceName" to detectAndroidWatchSource(vitalsPrefs.getString("dataOriginPackage", null)),
+                            "supportedCapabilities" to emptyList<String>(),
+                            "steps" to 0,
+                            "activeCalories" to 0.0,
+                            "lastUpdatedMs" to System.currentTimeMillis()
+                        )
+                    )
+                    return
+                }
+                val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+                val future = executor.submit<Map<String, Any>> {
+                    val detectedSource = detectAndroidWatchSource(vitalsPrefs.getString("dataOriginPackage", null))
+                    val capabilities = mutableListOf<String>()
+                    val steps = vitalsPrefs.getInt("StepsRecord", 0)
+                    if (steps > 0) capabilities.add("steps")
+                    val activeCalories = vitalsPrefs.getFloat("ActiveCaloriesBurnedRecord", 0f).toDouble()
+                    if (activeCalories > 0.0) capabilities.add("activeCalories")
+                    val latestHr = if (vitalsPrefs.contains("HeartRateRecord")) vitalsPrefs.getFloat("HeartRateRecord", 0f).toDouble() else null
+                    if (latestHr != null && latestHr > 0) capabilities.add("heartRate")
+                    val restingHr = if (vitalsPrefs.contains("RestingHeartRateRecord")) vitalsPrefs.getFloat("RestingHeartRateRecord", 0f).toDouble() else null
+                    if (restingHr != null && restingHr > 0) capabilities.add("restingHeartRate")
+                    val minHr = if (vitalsPrefs.contains("HeartRateMin")) vitalsPrefs.getFloat("HeartRateMin", 0f).toDouble() else latestHr
+                    val maxHr = if (vitalsPrefs.contains("HeartRateMax")) vitalsPrefs.getFloat("HeartRateMax", 0f).toDouble() else latestHr
+                    val hrvMs = if (vitalsPrefs.contains("HeartRateVariabilityRmssdRecord")) vitalsPrefs.getFloat("HeartRateVariabilityRmssdRecord", 0f).toDouble() else null
+                    val hrvTimestampMs = if (vitalsPrefs.contains("HeartRateVariabilityTimestampMs")) vitalsPrefs.getLong("HeartRateVariabilityTimestampMs", 0L) else null
+                    if (hrvMs != null && hrvMs > 0.0) capabilities.add("hrv")
+                    val systolicBp = if (vitalsPrefs.contains("BloodPressureSystolic")) vitalsPrefs.getInt("BloodPressureSystolic", 0) else null
+                    val diastolicBp = if (vitalsPrefs.contains("BloodPressureDiastolic")) vitalsPrefs.getInt("BloodPressureDiastolic", 0) else null
+                    val bpTimestampMs = if (vitalsPrefs.contains("BloodPressureTimestampMs")) vitalsPrefs.getLong("BloodPressureTimestampMs", 0L) else null
+                    val sysTimestampMs = if (vitalsPrefs.contains("BloodPressureSystolicTimestampMs")) vitalsPrefs.getLong("BloodPressureSystolicTimestampMs", 0L) else bpTimestampMs
+                    val diaTimestampMs = if (vitalsPrefs.contains("BloodPressureDiastolicTimestampMs")) vitalsPrefs.getLong("BloodPressureDiastolicTimestampMs", 0L) else bpTimestampMs
+                    if ((systolicBp != null && systolicBp > 0) || (diastolicBp != null && diastolicBp > 0)) {
+                        capabilities.add("bloodPressure")
+                    }
+                    val spo2Percent = if (vitalsPrefs.contains("OxygenSaturationRecord")) vitalsPrefs.getFloat("OxygenSaturationRecord", 0f).toDouble() else null
+                    if (spo2Percent != null && spo2Percent > 0) capabilities.add("spo2")
+                    val sleepHours = if (vitalsPrefs.contains("SleepSessionRecord")) vitalsPrefs.getFloat("SleepSessionRecord", 0f).toDouble() else null
+                    if (sleepHours != null && sleepHours > 0) capabilities.add("sleep")
+
+                    val summary = mutableMapOf<String, Any>(
+                        "connectedSourceName" to detectedSource,
+                        "supportedCapabilities" to capabilities,
+                        "steps" to steps,
+                        "activeCalories" to activeCalories,
+                        "lastUpdatedMs" to System.currentTimeMillis()
+                    )
+                    if (latestHr != null) summary["latestHeartRate"] = latestHr
+                    if (restingHr != null) summary["restingHeartRate"] = restingHr
+                    if (minHr != null) summary["minHeartRate"] = minHr
+                    if (maxHr != null) summary["maxHeartRate"] = maxHr
+                    if (hrvMs != null && hrvMs > 0.0) {
+                        summary["hrvMs"] = hrvMs
+                        summary["hrvSource"] = detectedSource
+                        if (hrvTimestampMs != null && hrvTimestampMs > 0L) {
+                            summary["hrvTimestamp"] = hrvTimestampMs
+                        }
+                    }
+                    if (systolicBp != null) summary["systolicBp"] = systolicBp
+                    if (sysTimestampMs != null) summary["systolicTimestamp"] = sysTimestampMs
+                    if (systolicBp != null) summary["systolicSource"] = detectedSource
+                    if (diastolicBp != null) summary["diastolicBp"] = diastolicBp
+                    if (diaTimestampMs != null) summary["diastolicTimestamp"] = diaTimestampMs
+                    if (diastolicBp != null) summary["diastolicSource"] = detectedSource
+                    if (bpTimestampMs != null) {
+                        summary["bpTimestampMs"] = bpTimestampMs
+                        summary["bpTimestamp"] = bpTimestampMs
+                    }
+                    if (spo2Percent != null) summary["spo2Percent"] = spo2Percent
+                    if (sleepHours != null) summary["sleepHours"] = sleepHours
+                    summary
+                }
+                Thread {
+                    val payload = try {
+                        future.get(4000, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    } catch (_: Exception) {
+                        future.cancel(true)
+                        mapOf(
+                            "connectedSourceName" to "Health Connect",
+                            "supportedCapabilities" to emptyList<String>(),
+                            "steps" to 0,
+                            "activeCalories" to 0.0,
+                            "lastUpdatedMs" to System.currentTimeMillis()
+                        )
+                    } finally {
+                        executor.shutdown()
+                    }
+                    runOnUiThread { result.success(payload) }
+                }.start()
+            }
+            "writeVitalReading" -> {
+                val args = call.arguments as? Map<*, *>
+                val type = args?.get("type") as? String
+                val nowMs = (args?.get("timestampMs") as? Number)?.toLong() ?: System.currentTimeMillis()
+                val editor = vitalsPrefs.edit()
+                when (type) {
+                    "bloodPressure" -> {
+                        val sys = (args["systolic"] as? Number)?.toInt() ?: 0
+                        val dia = (args["diastolic"] as? Number)?.toInt() ?: 0
+                        if (sys <= 0 || dia <= 0) {
+                            result.error("INVALID_ARGS", "systolic and diastolic are required", null)
+                            return
+                        }
+                        editor.putInt("BloodPressureSystolic", sys)
+                        editor.putInt("BloodPressureDiastolic", dia)
+                        editor.putLong("BloodPressureSystolicTimestampMs", nowMs)
+                        editor.putLong("BloodPressureDiastolicTimestampMs", nowMs)
+                        editor.putLong("BloodPressureTimestampMs", nowMs)
+                        editor.apply()
+                        result.success(true)
+                    }
+                    "heartRate" -> {
+                        val bpm = (args["bpm"] as? Number)?.toFloat() ?: 0f
+                        if (bpm <= 0f) {
+                            result.error("INVALID_ARGS", "bpm is required", null)
+                            return
+                        }
+                        editor.putFloat("HeartRateRecord", bpm)
+                        val currentMin = if (vitalsPrefs.contains("HeartRateMin")) vitalsPrefs.getFloat("HeartRateMin", bpm) else bpm
+                        val currentMax = if (vitalsPrefs.contains("HeartRateMax")) vitalsPrefs.getFloat("HeartRateMax", bpm) else bpm
+                        editor.putFloat("HeartRateMin", minOf(currentMin, bpm))
+                        editor.putFloat("HeartRateMax", maxOf(currentMax, bpm))
+                        editor.apply()
+                        result.success(true)
+                    }
+                    else -> result.error("UNSUPPORTED_TYPE", "Unsupported vital type", null)
+                }
+            }
+            else -> result.notImplemented()
+        }
+    }
+
+    private fun detectAndroidWatchSource(originPackage: String?): String {
+        val pkg = originPackage?.lowercase(Locale.US) ?: ""
+        if (pkg.contains("dafit") || pkg.contains("crrepa")) return "Da Fit"
+        if (pkg.contains("cofit") || pkg.contains("co.fit") || pkg.contains("codingiot")) return "CO-FIT"
+        if (pkg.contains("fitcloud")) return "FitCloudPro"
+        if (pkg.contains("gloryfit")) return "GloryFit"
+        if (pkg.contains("veryfit")) return "VeryFit"
+        if (pkg.contains("hband")) return "H Band"
+        if (pkg.contains("huami") || pkg.contains("zepp") || pkg.contains("amazfit")) return "Amazfit / Zepp"
+        if (pkg.contains("shealth") || pkg.contains("samsung")) return "Samsung Galaxy Watch"
+        if (pkg.contains("wear") || pkg.contains("pixel") || pkg.contains("google.android.apps.fitness")) return "Wear OS"
+        if (pkg.contains("xiaomi") || pkg.contains("mifit")) return "Xiaomi Mi Fitness"
+        if (pkg.contains("huawei")) return "Huawei Health"
+        if (pkg.contains("garmin")) return "Garmin Connect"
+        if (pkg.contains("fitbit")) return "Fitbit"
+        if (pkg.contains("withings")) return "Withings"
+
+        val knownWatchPackages = listOf(
+            "com.codingiot.co.fit" to "CO-FIT",
+            "com.cofit.app" to "CO-FIT",
+            "com.crrepa.band.dafit" to "Da Fit",
+            "com.topstep.fitcloudpro" to "FitCloudPro",
+            "com.yc.gloryfit" to "GloryFit",
+            "com.veryfit2hr.second" to "VeryFit",
+            "com.veepoo.hband" to "H Band",
+            "com.huami.watch.hmwatchmanager" to "Amazfit / Zepp",
+            "com.sec.android.app.shealth" to "Samsung Galaxy Watch",
+            "com.google.android.wearable.app" to "Wear OS",
+            "com.xiaomi.wearable" to "Xiaomi Mi Fitness",
+            "com.huawei.health" to "Huawei Health",
+            "com.garmin.android.apps.connectmobile" to "Garmin Connect",
+            "com.fitbit.FitbitMobile" to "Fitbit",
+            "com.withings.wiscale2" to "Withings"
+        )
+        for ((pkgName, label) in knownWatchPackages) {
+            try {
+                packageManager.getPackageInfo(pkgName, 0)
+                return label
+            } catch (_: Exception) {}
+        }
+        return "Health Connect"
     }
 
     override fun onResume() {

@@ -2,9 +2,11 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:medday_flow/providers/medication_provider.dart';
 import 'package:medday_flow/screens/home.dart';
+import 'package:medday_flow/services/on_device_ml_service.dart';
 import 'package:medday_flow/utils/catalog.dart';
 import 'package:medday_flow/utils/medication_model/frequency_and_dosage.dart';
 import 'package:medday_flow/utils/medication_model/medication_intake.dart';
+import 'package:medday_flow/utils/task_nlp_parser.dart';
 import 'package:medday_flow/widgets/habit_stack_prompt_banner.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -30,6 +32,80 @@ class TaskProvider extends ChangeNotifier {
   @visibleForTesting
   int debugHabitStackTriggerCount = 0;
 
+  @visibleForTesting
+  int debugBehaviorBatchCallCount = 0;
+
+  // Batched O(1) ML behavioral predictions per task ID
+  final Map<String, TaskBehaviorPrediction> _behaviorPredictionsByTaskId = {};
+  String? _lastBehaviorFingerprint;
+  int _behaviorBatchSeq = 0;
+
+  TaskBehaviorPrediction? behaviorPredictionForTask(String? taskId) {
+    if (taskId == null || taskId.isEmpty) return null;
+    return _behaviorPredictionsByTaskId[taskId];
+  }
+
+  Future<void> refreshBatchedBehaviorPredictions({bool force = false}) async {
+    final candidates = _activeIncompleteTasks
+        .where(
+          (t) =>
+              !t.isCompleted &&
+              (t.docId != null && t.docId!.isNotEmpty) &&
+              (t.rolloverCount > 0 || (t.estimatedMinutes ?? 0) >= 45),
+        )
+        .toList();
+
+    final fingerprint = candidates
+        .map(
+          (t) =>
+              '${t.docId}:${t.rolloverCount}:${t.estimatedMinutes ?? 30}:${t.subtasks.length}:${t.priority ?? ""}:${t.scheduledTimeMinutes ?? -1}',
+        )
+        .join('|');
+
+    if (!force && fingerprint == _lastBehaviorFingerprint) {
+      return;
+    }
+
+    if (candidates.isEmpty) {
+      _lastBehaviorFingerprint = fingerprint;
+      if (_behaviorPredictionsByTaskId.isNotEmpty) {
+        _behaviorPredictionsByTaskId.clear();
+        notifyListeners();
+      }
+      return;
+    }
+
+    final seq = ++_behaviorBatchSeq;
+    debugBehaviorBatchCallCount++;
+    final now = DateTime.now();
+    final inputs = candidates
+        .map(
+          (t) => TaskBehaviorInput(
+            hour: now.hour,
+            dayOfWeek: now.weekday,
+            estimatedMinutes: t.estimatedMinutes ?? 30,
+            rolloverCount: t.rolloverCount,
+            subtasksCount: t.subtasks.length,
+            isHighPriority: (t.priority ?? '').toLowerCase() == 'high',
+            hasScheduledTime: t.scheduledTimeMinutes != null,
+          ),
+        )
+        .toList();
+
+    final preds = await OnDeviceMlService.predictTaskBehaviorBatch(inputs);
+    if (seq != _behaviorBatchSeq) return;
+
+    _behaviorPredictionsByTaskId.clear();
+    for (int i = 0; i < candidates.length && i < preds.length; i++) {
+      final id = candidates[i].docId;
+      if (id != null && id.isNotEmpty) {
+        _behaviorPredictionsByTaskId[id] = preds[i];
+      }
+    }
+    _lastBehaviorFingerprint = fingerprint;
+    notifyListeners();
+  }
+
   // Memoized task filtering & counts for O(1) widget builds
   final Map<TaskFilter, List<Task>> _filteredTasksCache = {};
   int? _cachedCompletedCount;
@@ -42,6 +118,7 @@ class TaskProvider extends ChangeNotifier {
     _cachedCompletedCount = null;
     _cachedIncompleteCount = null;
     _cachedOverdueCount = null;
+    unawaited(refreshBatchedBehaviorPredictions());
   }
 
   void _checkDayRolloverCache() {
@@ -198,6 +275,135 @@ class TaskProvider extends ChangeNotifier {
       _filteredTasksCache.clear();
       notifyListeners();
     }
+  }
+
+  bool _quickWinsOnly = false;
+  bool get quickWinsOnly => _quickWinsOnly;
+
+  bool _highPriorityOnly = false;
+  bool get highPriorityOnly => _highPriorityOnly;
+
+  String? _activeTagFilter;
+  String? get activeTagFilter => _activeTagFilter;
+
+  DateTime? _selectedWorkloadDate;
+  DateTime? get selectedWorkloadDate => _selectedWorkloadDate;
+
+  List<Task> _recentlyUnblockedTasks = [];
+  List<Task> get recentlyUnblockedTasks => List.unmodifiable(_recentlyUnblockedTasks);
+
+  void clearRecentlyUnblockedTasks() {
+    _recentlyUnblockedTasks = [];
+  }
+
+  void toggleQuickWinsOnly() {
+    _quickWinsOnly = !_quickWinsOnly;
+    _filteredTasksCache.clear();
+    notifyListeners();
+  }
+
+  void toggleHighPriorityOnly() {
+    _highPriorityOnly = !_highPriorityOnly;
+    _filteredTasksCache.clear();
+    notifyListeners();
+  }
+
+  void setTagFilter(String? tag) {
+    final normalized = tag?.trim().toLowerCase();
+    _activeTagFilter = (_activeTagFilter == normalized) ? null : normalized;
+    _filteredTasksCache.clear();
+    notifyListeners();
+  }
+
+  void setSelectedWorkloadDate(DateTime? date) {
+    if (date == null) {
+      _selectedWorkloadDate = null;
+    } else {
+      final norm = DateTime(date.year, date.month, date.day);
+      if (_selectedWorkloadDate == norm) {
+        _selectedWorkloadDate = null;
+      } else {
+        _selectedWorkloadDate = norm;
+      }
+    }
+    _filteredTasksCache.clear();
+    notifyListeners();
+  }
+
+  List<String> get availableCategoryTags {
+    final Set<String> tags = {};
+    for (final t in _displayTasks) {
+      if (t.categoryTag != null && t.categoryTag!.trim().isNotEmpty) {
+        tags.add(t.categoryTag!.trim().toLowerCase());
+      }
+    }
+    final list = tags.toList()..sort();
+    return list;
+  }
+
+  bool isTaskBlocked(Task task) {
+    final blockerId = task.blockedByTaskId;
+    if (blockerId == null || blockerId.isEmpty) return false;
+    final blocker = _tasksById[blockerId];
+    if (blocker == null) return false;
+    return !getEffectiveCompletionStatus(blocker);
+  }
+
+  List<Task> waitingOnPrerequisiteTasks() {
+    return _displayTasks
+        .where((t) => !getEffectiveCompletionStatus(t) && isTaskBlocked(t))
+        .toList();
+  }
+
+  /// Returns whether [task] matches [rawQuery] including power operators
+  /// (`p:high`, `tag:work`, `due:today`, `due:week`, `time:<30m`).
+  bool matchesSearchQuery(Task task, String rawQuery, {DateTime? now}) {
+    final query = rawQuery.trim().toLowerCase();
+    if (query.isEmpty) return true;
+
+    final refNow = now ?? DateTime.now();
+    final today = DateTime(refNow.year, refNow.month, refNow.day);
+    final tokens = query.split(RegExp(r'\s+')).where((t) => t.isNotEmpty);
+    final List<String> plainTerms = [];
+
+    for (final token in tokens) {
+      if (token.startsWith('p:')) {
+        final targetPrio = token.substring(2);
+        if ((task.priority ?? '').toLowerCase() != targetPrio) return false;
+      } else if (token.startsWith('tag:')) {
+        final targetTag = token.substring(4);
+        if ((task.categoryTag ?? '').toLowerCase() != targetTag) return false;
+      } else if (token == 'due:today') {
+        if (task.date == null) return false;
+        final d = task.date!.toLocal();
+        if (d.year != today.year || d.month != today.month || d.day != today.day) {
+          return false;
+        }
+      } else if (token == 'due:week') {
+        if (task.date == null) return false;
+        final d = task.date!.toLocal();
+        final norm = DateTime(d.year, d.month, d.day);
+        if (norm.isBefore(today) ||
+            norm.isAfter(today.add(const Duration(days: 7)))) {
+          return false;
+        }
+      } else if (token.startsWith('time:<')) {
+        final rawMins = token.substring(6).replaceAll('m', '');
+        final maxMins = int.tryParse(rawMins);
+        if (maxMins != null) {
+          if (task.estimatedMinutes == null || task.estimatedMinutes! >= maxMins) {
+            return false;
+          }
+        }
+      } else {
+        plainTerms.add(token);
+      }
+    }
+
+    if (plainTerms.isEmpty) return true;
+    final haystack =
+        '${task.title} ${task.detail} ${task.categoryTag ?? ''}'.toLowerCase();
+    return plainTerms.every(haystack.contains);
   }
 
   // Helper to get start of week (Monday)
@@ -373,10 +579,29 @@ class TaskProvider extends ChangeNotifier {
       };
 
       if (!matchesFilter) return false;
+      if (_quickWinsOnly &&
+          (task.estimatedMinutes == null || task.estimatedMinutes! > 15)) {
+        return false;
+      }
+      if (_highPriorityOnly && (task.priority ?? '').toLowerCase() != 'high') {
+        return false;
+      }
+      if (_activeTagFilter != null &&
+          (task.categoryTag ?? '').toLowerCase() != _activeTagFilter) {
+        return false;
+      }
+      if (_selectedWorkloadDate != null) {
+        if (task.date == null) return false;
+        final d = task.date!.toLocal();
+        if (d.year != _selectedWorkloadDate!.year ||
+            d.month != _selectedWorkloadDate!.month ||
+            d.day != _selectedWorkloadDate!.day) {
+          return false;
+        }
+      }
 
       if (_searchQuery.isEmpty) return true;
-      return task.title.toLowerCase().contains(_searchQuery) ||
-          task.detail.toLowerCase().contains(_searchQuery);
+      return matchesSearchQuery(task, _searchQuery);
     }).toList();
 
     _filteredTasksCache[filter] = computed;
@@ -417,7 +642,11 @@ class TaskProvider extends ChangeNotifier {
       }
     }
     final combined = merged.values.toList()
-      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      ..sort((a, b) {
+        final orderCmp = a.sortOrder.compareTo(b.sortOrder);
+        if (orderCmp != 0) return orderCmp;
+        return b.createdAt.compareTo(a.createdAt);
+      });
 
     _tasks = combined;
     _displayTasks = List<Task>.from(combined);
@@ -634,6 +863,15 @@ class TaskProvider extends ChangeNotifier {
       );
     }
     markTaskDirty(docId);
+    if (isCompleted) {
+      final unblocked = _displayTasks
+          .where((t) =>
+              t.blockedByTaskId == docId && !getEffectiveCompletionStatus(t))
+          .toList();
+      if (unblocked.isNotEmpty) {
+        _recentlyUnblockedTasks = unblocked;
+      }
+    }
     _partitionActiveAndCompletedTasks(_displayTasks);
     _invalidateTaskCache();
     notifyListeners();
@@ -659,6 +897,13 @@ class TaskProvider extends ChangeNotifier {
     String taskType = 'oneTime',
     String? notificationRecurrence,
     Map<String, int>? notificationRecurrenceTime,
+    int? estimatedMinutes,
+    int? scheduledTimeMinutes,
+    String? priority,
+    String? categoryTag,
+    bool isSequential = false,
+    int? weeklyTargetCount,
+    List<TaskSubtask> subtasks = const [],
   }) async {
     User? user;
     try {
@@ -681,6 +926,14 @@ class TaskProvider extends ChangeNotifier {
       'completionStamps': [],
       if (notificationRecurrence != null) 'notificationRecurrence': notificationRecurrence,
       if (notificationRecurrenceTime != null) 'notificationRecurrenceTime': notificationRecurrenceTime,
+      if (estimatedMinutes != null) 'estimatedMinutes': estimatedMinutes,
+      if (scheduledTimeMinutes != null) 'scheduledTimeMinutes': scheduledTimeMinutes,
+      if (priority != null) 'priority': priority,
+      if (categoryTag != null) 'categoryTag': categoryTag,
+      if (isSequential) 'isSequential': isSequential,
+      if (weeklyTargetCount != null) 'weeklyTargetCount': weeklyTargetCount,
+      if (subtasks.isNotEmpty)
+        'subtasks': subtasks.map((s) => s.toMap()).toList(),
     };
 
     if (user != null) {
@@ -701,6 +954,13 @@ class TaskProvider extends ChangeNotifier {
           taskType: taskType,
           notificationRecurrence: notificationRecurrence,
           notificationRecurrenceTime: notificationRecurrenceTime,
+          estimatedMinutes: estimatedMinutes,
+          scheduledTimeMinutes: scheduledTimeMinutes,
+          priority: priority,
+          categoryTag: categoryTag,
+          isSequential: isSequential,
+          weeklyTargetCount: weeklyTargetCount,
+          subtasks: List<TaskSubtask>.from(subtasks),
         );
 
         // 1. Optimistic in-memory insertion (<1ms)
@@ -731,6 +991,13 @@ class TaskProvider extends ChangeNotifier {
       taskType: taskType,
       notificationRecurrence: notificationRecurrence,
       notificationRecurrenceTime: notificationRecurrenceTime,
+      estimatedMinutes: estimatedMinutes,
+      scheduledTimeMinutes: scheduledTimeMinutes,
+      priority: priority,
+      categoryTag: categoryTag,
+      isSequential: isSequential,
+      weeklyTargetCount: weeklyTargetCount,
+      subtasks: List<TaskSubtask>.from(subtasks),
     );
     insertTaskOptimistically(localTask);
     return localTask;
@@ -744,6 +1011,334 @@ class TaskProvider extends ChangeNotifier {
       date: dueDate ?? DateTime.now(),
       notificationRecurrence: isRecurring ? 'Daily' : null,
     );
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // INLINE SUBTASKS, DAY FLOW TIMELINE, ROLLOVER TRIAGE & WIDGET SNAPSHOT
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  Future<void> toggleSubtask(String taskId, String subtaskId) async {
+    final task = _tasksById[taskId];
+    if (task == null) return;
+
+    final updated = task.subtasks
+        .map((s) => s.id == subtaskId ? s.copyWith(isCompleted: !s.isCompleted) : s)
+        .toList();
+    final updatedTask = task.copyWith(subtasks: updated);
+    insertTaskOptimistically(updatedTask);
+
+    await _persistTaskPatch(taskId, {
+      'subtasks': updated.map((s) => s.toMap()).toList(),
+    });
+  }
+
+  Future<void> addSubtask(String taskId, String title) async {
+    final clean = title.trim();
+    if (clean.isEmpty) return;
+    final task = _tasksById[taskId];
+    if (task == null) return;
+
+    final step = TaskSubtask(
+      id: 'sub_${DateTime.now().microsecondsSinceEpoch}',
+      title: clean,
+      isCompleted: false,
+    );
+    final updated = [...task.subtasks, step];
+    insertTaskOptimistically(task.copyWith(subtasks: updated));
+
+    await _persistTaskPatch(taskId, {
+      'subtasks': updated.map((s) => s.toMap()).toList(),
+    });
+  }
+
+  Future<void> updateTaskFields(
+    String taskId, {
+    DateTime? date,
+    int? scheduledTimeMinutes,
+    bool clearScheduledTime = false,
+    int? estimatedMinutes,
+    List<TaskSubtask>? subtasks,
+    bool? isSequential,
+    String? blockedByTaskId,
+    bool clearBlockedBy = false,
+    int? sortOrder,
+  }) async {
+    final task = _tasksById[taskId];
+    if (task == null) return;
+
+    final updatedTask = task.copyWith(
+      date: date ?? task.date,
+      estimatedMinutes: estimatedMinutes ?? task.estimatedMinutes,
+      scheduledTimeMinutes: clearScheduledTime
+          ? null
+          : (scheduledTimeMinutes ?? task.scheduledTimeMinutes),
+      isSequential: isSequential ?? task.isSequential,
+      subtasks: subtasks ?? task.subtasks,
+      blockedByTaskId: clearBlockedBy ? null : (blockedByTaskId ?? task.blockedByTaskId),
+      clearBlockedByTaskId: clearBlockedBy,
+      sortOrder: sortOrder ?? task.sortOrder,
+    );
+    insertTaskOptimistically(updatedTask);
+
+    final patch = <String, dynamic>{
+      if (date != null) 'date': Timestamp.fromDate(date),
+      if (estimatedMinutes != null) 'estimatedMinutes': estimatedMinutes,
+      if (clearScheduledTime)
+        'scheduledTimeMinutes': null
+      else if (scheduledTimeMinutes != null)
+        'scheduledTimeMinutes': scheduledTimeMinutes,
+      if (subtasks != null)
+        'subtasks': subtasks.map((s) => s.toMap()).toList(),
+      if (isSequential != null) 'isSequential': isSequential,
+      if (clearBlockedBy)
+        'blockedByTaskId': null
+      else if (blockedByTaskId != null)
+        'blockedByTaskId': blockedByTaskId,
+      if (sortOrder != null) 'sortOrder': sortOrder,
+    };
+    if (patch.isNotEmpty) {
+      await _persistTaskPatch(taskId, patch);
+    }
+  }
+
+  Future<void> _persistTaskPatch(
+    String taskId,
+    Map<String, dynamic> patch,
+  ) async {
+    User? user;
+    try {
+      user = FirebaseAuth.instance.currentUser;
+    } catch (_) {
+      user = null;
+    }
+    if (user == null || taskId.startsWith('local_')) return;
+    try {
+      await FirebaseFirestore.instance
+          .collection('users')
+          .doc(user.uid)
+          .collection('tasks')
+          .doc(taskId)
+          .set(patch, SetOptions(merge: true));
+    } catch (e) {
+      debugPrint('Error persisting task patch: $e');
+    }
+  }
+
+  /// Unfinished one-time tasks from previous waking days.
+  List<Task> unfinishedYesterdayTasks({
+    int wakingCutoffHour = MedicationIntake.defaultCircadianCutoffHour,
+    DateTime? now,
+  }) {
+    final refNow = now ?? DateTime.now();
+    final currentLogical = MedicationIntake.getLogicalDate(
+      refNow,
+      cutoffHour: wakingCutoffHour,
+    );
+
+    return _displayTasks.where((t) {
+      if (t.isCompleted || t.taskType != 'oneTime' || t.date == null) {
+        return false;
+      }
+      final taskLogical = MedicationIntake.getLogicalDate(
+        t.date!.toLocal(),
+        cutoffHour: wakingCutoffHour,
+      );
+      return taskLogical.isBefore(currentLogical);
+    }).toList();
+  }
+
+  /// Moves [tasks] to [targetDate] and increments `rolloverCount` in a single Firestore WriteBatch.
+  Future<void> rolloverTasksToDate(List<Task> tasks, DateTime targetDate) async {
+    if (tasks.isEmpty) return;
+    User? user;
+    try {
+      user = FirebaseAuth.instance.currentUser;
+    } catch (_) {
+      user = null;
+    }
+
+    final WriteBatch? batch =
+        user != null ? FirebaseFirestore.instance.batch() : null;
+
+    for (final t in tasks) {
+      final updated = t.copyWith(
+        date: targetDate,
+        rolloverCount: t.rolloverCount + 1,
+      );
+      insertTaskOptimistically(updated);
+
+      if (batch != null && user != null && t.docId != null && !t.docId!.startsWith('local_')) {
+        final ref = FirebaseFirestore.instance
+            .collection('users')
+            .doc(user.uid)
+            .collection('tasks')
+            .doc(t.docId!);
+        batch.set(
+          ref,
+          {
+            'date': Timestamp.fromDate(targetDate),
+            'rolloverCount': t.rolloverCount + 1,
+          },
+          SetOptions(merge: true),
+        );
+      }
+    }
+
+    if (batch != null) {
+      try {
+        await batch.commit();
+      } catch (e) {
+        debugPrint('Error committing rollover batch: $e');
+      }
+    }
+  }
+
+  /// Archives/completes unfinished rollover tasks in a single Firestore WriteBatch.
+  Future<void> archiveRolloverTasks(List<Task> tasks) async {
+    if (tasks.isEmpty) return;
+    User? user;
+    try {
+      user = FirebaseAuth.instance.currentUser;
+    } catch (_) {
+      user = null;
+    }
+
+    final now = DateTime.now();
+    final WriteBatch? batch =
+        user != null ? FirebaseFirestore.instance.batch() : null;
+
+    for (final t in tasks) {
+      final updated = t.copyWith(isCompleted: true, completedAt: now);
+      insertTaskOptimistically(updated);
+
+      if (batch != null && user != null && t.docId != null && !t.docId!.startsWith('local_')) {
+        final ref = FirebaseFirestore.instance
+            .collection('users')
+            .doc(user.uid)
+            .collection('tasks')
+            .doc(t.docId!);
+        batch.set(
+          ref,
+          {
+            'isCompleted': true,
+            'completedAt': Timestamp.fromDate(now),
+          },
+          SetOptions(merge: true),
+        );
+      }
+    }
+
+    if (batch != null) {
+      try {
+        await batch.commit();
+      } catch (e) {
+        debugPrint('Error committing archive batch: $e');
+      }
+    }
+  }
+
+  /// Groups today's tasks into Day Flow circadian buckets:
+  /// `Morning`, `Afternoon`, `Evening`, `Night`, and `Anytime`.
+  Map<String, List<Task>> groupTodayTasksByDayFlow({
+    int wakingCutoffHour = MedicationIntake.defaultCircadianCutoffHour,
+    DateTime? now,
+    List<Task>? sourceTasks,
+  }) {
+    final refNow = now ?? DateTime.now();
+    final currentLogical = MedicationIntake.getLogicalDate(
+      refNow,
+      cutoffHour: wakingCutoffHour,
+    );
+
+    final Map<String, List<Task>> buckets = {
+      'Morning': [],
+      'Afternoon': [],
+      'Evening': [],
+      'Night': [],
+      'Anytime': [],
+    };
+
+    final list = sourceTasks ?? _displayTasks;
+    for (final t in list) {
+      if (t.date != null && t.taskType == 'oneTime') {
+        final taskLogical = MedicationIntake.getLogicalDate(
+          t.date!.toLocal(),
+          cutoffHour: wakingCutoffHour,
+        );
+        if (taskLogical != currentLogical) continue;
+      }
+
+      final mins = t.scheduledTimeMinutes;
+      if (mins == null) {
+        buckets['Anytime']!.add(t);
+        continue;
+      }
+      final hour = (mins ~/ 60) % 24;
+      if (hour >= wakingCutoffHour && hour < 12) {
+        buckets['Morning']!.add(t);
+      } else if (hour >= 12 && hour < 17) {
+        buckets['Afternoon']!.add(t);
+      } else if (hour >= 17 && hour < 21) {
+        buckets['Evening']!.add(t);
+      } else {
+        buckets['Night']!.add(t);
+      }
+    }
+
+    for (final key in ['Morning', 'Afternoon', 'Evening', 'Night']) {
+      buckets[key]!.sort((a, b) =>
+          (a.scheduledTimeMinutes ?? 0).compareTo(b.scheduledTimeMinutes ?? 0));
+    }
+    return buckets;
+  }
+
+  /// Total planned focus minutes for today's active tasks.
+  int plannedFocusMinutesToday({DateTime? now}) {
+    final buckets = groupTodayTasksByDayFlow(now: now);
+    int total = 0;
+    for (final list in buckets.values) {
+      for (final t in list) {
+        if (!t.isCompleted && t.estimatedMinutes != null) {
+          total += t.estimatedMinutes!;
+        }
+      }
+    }
+    return total;
+  }
+
+  /// Top pending/today tasks formatted for the Home/Lock Screen widget.
+  List<Map<String, dynamic>> topTasksForWidget({int limit = 4}) {
+    final pending = _displayTasks.where((t) => !t.isCompleted).toList()
+      ..sort((a, b) {
+        int prioScore(String? p) {
+          if (p == 'high') return 0;
+          if (p == 'medium') return 1;
+          if (p == 'low') return 2;
+          return 3;
+        }
+        final cmp = prioScore(a.priority).compareTo(prioScore(b.priority));
+        if (cmp != 0) return cmp;
+        return (a.scheduledTimeMinutes ?? 9999)
+            .compareTo(b.scheduledTimeMinutes ?? 9999);
+      });
+
+    return pending.take(limit).map((t) {
+      String dueStr = '';
+      if (t.scheduledTimeMinutes != null) {
+        final h = (t.scheduledTimeMinutes! ~/ 60) % 24;
+        final m = (t.scheduledTimeMinutes! % 60).toString().padLeft(2, '0');
+        final period = h >= 12 ? 'PM' : 'AM';
+        final h12 = h > 12 ? h - 12 : (h == 0 ? 12 : h);
+        dueStr = '$h12:$m $period';
+      }
+      return {
+        'id': t.docId ?? '',
+        'title': t.title,
+        'dueTimeFormatted': dueStr,
+        'priority': t.priority ?? 'normal',
+        'isCompleted': t.isCompleted,
+      };
+    }).toList();
   }
 
   void clearTasks() {
@@ -765,5 +1360,241 @@ class TaskProvider extends ChangeNotifier {
     _isLoading = false;
     _isInitialLoading = true;
     notifyListeners();
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 7-DAY WORKLOAD, BRAIN DUMP BATCHING, AUTO-PLAN & BATCH MULTI-SELECT
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  List<({DateTime date, int taskCount, int plannedMinutes})> sevenDayWorkload({
+    DateTime? startDate,
+  }) {
+    final base = startDate ?? DateTime.now();
+    final today = DateTime(base.year, base.month, base.day);
+    return List.generate(7, (idx) {
+      final day = today.add(Duration(days: idx));
+      int count = 0;
+      int mins = 0;
+      for (final t in _displayTasks) {
+        if (getEffectiveCompletionStatus(t) || t.date == null) continue;
+        final d = t.date!.toLocal();
+        if (d.year == day.year && d.month == day.month && d.day == day.day) {
+          count++;
+          mins += t.estimatedMinutes ?? 0;
+        }
+      }
+      return (date: day, taskCount: count, plannedMinutes: mins);
+    });
+  }
+
+  Future<List<Task>> addTasksBatch(List<TaskNlpParseResult> items) async {
+    if (items.isEmpty) return [];
+    User? user;
+    try {
+      user = FirebaseAuth.instance.currentUser;
+    } catch (_) {
+      user = null;
+    }
+
+    final now = DateTime.now();
+    final WriteBatch? batch =
+        user != null ? FirebaseFirestore.instance.batch() : null;
+    final List<Task> created = [];
+
+    for (final item in items) {
+      if (item.cleanTitle.trim().isEmpty) continue;
+      final dueDate = item.date ?? now;
+      final docRef = user != null
+          ? FirebaseFirestore.instance
+              .collection('users')
+              .doc(user.uid)
+              .collection('tasks')
+              .doc()
+          : null;
+      final docId = docRef?.id ??
+          'local_${now.millisecondsSinceEpoch}_${_localTaskCounter++}';
+
+      final task = Task(
+        docId: docId,
+        title: item.cleanTitle.trim(),
+        detail: '',
+        date: dueDate,
+        createdAt: now,
+        isCompleted: false,
+        taskType: item.recurrenceType ?? 'oneTime',
+        estimatedMinutes: item.estimatedMinutes,
+        scheduledTimeMinutes: item.scheduledTimeMinutes,
+        priority: item.priority,
+        categoryTag: item.categoryTag,
+        weeklyTargetCount: item.weeklyTargetCount,
+      );
+
+      insertTaskOptimistically(task);
+      created.add(task);
+
+      if (batch != null && docRef != null) {
+        batch.set(docRef, {
+          'title': task.title,
+          'detail': task.detail,
+          'date': Timestamp.fromDate(dueDate),
+          'createdAt': Timestamp.fromDate(now),
+          'isCompleted': false,
+          'taskType': task.taskType,
+          'notificationTimes': const <dynamic>[],
+          'completionStamps': const <dynamic>[],
+          if (task.estimatedMinutes != null)
+            'estimatedMinutes': task.estimatedMinutes,
+          if (task.scheduledTimeMinutes != null)
+            'scheduledTimeMinutes': task.scheduledTimeMinutes,
+          if (task.priority != null) 'priority': task.priority,
+          if (task.categoryTag != null) 'categoryTag': task.categoryTag,
+          if (task.weeklyTargetCount != null)
+            'weeklyTargetCount': task.weeklyTargetCount,
+        });
+      }
+    }
+
+    if (batch != null) {
+      try {
+        await batch.commit();
+      } catch (e) {
+        debugPrint('Error committing Brain Dump batch: $e');
+      }
+    }
+    return created;
+  }
+
+  Future<void> applyAutoSchedulePlan(
+    List<({Task task, int scheduledTimeMinutes})> assignments,
+  ) async {
+    if (assignments.isEmpty) return;
+    await _runBatchFieldUpdate(
+      assignments.map((a) => a.task.docId).whereType<String>().toList(),
+      buildTask: (task) {
+        final match = assignments
+            .firstWhere((a) => a.task.docId == task.docId)
+            .scheduledTimeMinutes;
+        return task.copyWith(scheduledTimeMinutes: match);
+      },
+      buildFirestorePatch: (task) {
+        final match = assignments
+            .firstWhere((a) => a.task.docId == task.docId)
+            .scheduledTimeMinutes;
+        return {'scheduledTimeMinutes': match};
+      },
+    );
+  }
+
+  Future<void> batchMoveDate(List<String> taskIds, DateTime targetDate) async {
+    await _runBatchFieldUpdate(
+      taskIds,
+      buildTask: (t) => t.copyWith(date: targetDate),
+      buildFirestorePatch: (_) => {'date': Timestamp.fromDate(targetDate)},
+    );
+  }
+
+  Future<void> batchSetPriority(List<String> taskIds, String priority) async {
+    await _runBatchFieldUpdate(
+      taskIds,
+      buildTask: (t) => t.copyWith(priority: priority),
+      buildFirestorePatch: (_) => {'priority': priority},
+    );
+  }
+
+  Future<void> batchApplyTag(List<String> taskIds, String tag) async {
+    final clean = tag.trim().toLowerCase().replaceAll('#', '');
+    await _runBatchFieldUpdate(
+      taskIds,
+      buildTask: (t) => t.copyWith(categoryTag: clean),
+      buildFirestorePatch: (_) => {'categoryTag': clean},
+    );
+  }
+
+  Future<void> batchCompleteTasks(List<String> taskIds) async {
+    final now = DateTime.now();
+    await _runBatchFieldUpdate(
+      taskIds,
+      buildTask: (t) => t.copyWith(isCompleted: true, completedAt: now),
+      buildFirestorePatch: (_) => {
+        'isCompleted': true,
+        'completedAt': Timestamp.fromDate(now),
+      },
+    );
+  }
+
+  Future<void> batchDeleteTasks(List<String> taskIds) async {
+    if (taskIds.isEmpty) return;
+    User? user;
+    try {
+      user = FirebaseAuth.instance.currentUser;
+    } catch (_) {
+      user = null;
+    }
+    final WriteBatch? batch =
+        user != null ? FirebaseFirestore.instance.batch() : null;
+
+    for (final id in taskIds) {
+      deleteTaskOptimistically(id);
+      if (batch != null && user != null && !id.startsWith('local_')) {
+        batch.delete(
+          FirebaseFirestore.instance
+              .collection('users')
+              .doc(user.uid)
+              .collection('tasks')
+              .doc(id),
+        );
+      }
+    }
+
+    if (batch != null) {
+      try {
+        await batch.commit();
+      } catch (e) {
+        debugPrint('Error committing batch delete: $e');
+      }
+    }
+  }
+
+  Future<void> _runBatchFieldUpdate(
+    List<String> taskIds, {
+    required Task Function(Task existing) buildTask,
+    required Map<String, dynamic> Function(Task existing) buildFirestorePatch,
+  }) async {
+    if (taskIds.isEmpty) return;
+    User? user;
+    try {
+      user = FirebaseAuth.instance.currentUser;
+    } catch (_) {
+      user = null;
+    }
+    final WriteBatch? batch =
+        user != null ? FirebaseFirestore.instance.batch() : null;
+
+    for (final id in taskIds) {
+      final existing = _tasksById[id];
+      if (existing == null) continue;
+      final updated = buildTask(existing);
+      insertTaskOptimistically(updated);
+
+      if (batch != null && user != null && !id.startsWith('local_')) {
+        batch.set(
+          FirebaseFirestore.instance
+              .collection('users')
+              .doc(user.uid)
+              .collection('tasks')
+              .doc(id),
+          buildFirestorePatch(existing),
+          SetOptions(merge: true),
+        );
+      }
+    }
+
+    if (batch != null) {
+      try {
+        await batch.commit();
+      } catch (e) {
+        debugPrint('Error committing batch update: $e');
+      }
+    }
   }
 }

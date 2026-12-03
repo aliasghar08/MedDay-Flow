@@ -6,6 +6,7 @@ import 'package:medday_flow/providers/medication_provider.dart';
 import 'package:medday_flow/providers/task_provider.dart';
 import 'package:medday_flow/services/drug_interaction_service.dart';
 import 'package:medday_flow/services/medication_ml_classifier_service.dart';
+import 'package:medday_flow/services/native_ocr_service.dart';
 import 'package:medday_flow/utils/medication_model/frequency_and_dosage.dart';
 import 'package:medday_flow/utils/medication_model/medication_model.dart';
 import 'package:medday_flow/utils/medication_model/medication_schedule_model.dart';
@@ -13,10 +14,12 @@ import 'package:medday_flow/utils/medication_model/medication_classes.dart';
 import 'package:medday_flow/widgets/drug_safety_card.dart';
 import 'package:medday_flow/widgets/medication_pill_graphic.dart';
 import 'package:medday_flow/widgets/ad_banner_widget.dart';
+import 'package:medday_flow/widgets/app_elevation.dart';
 import 'package:medday_flow/widgets/premium_animations.dart';
 import 'package:medday_flow/widgets/searchable_medication_class_sheet.dart';
 import 'package:medday_flow/widgets/tapering_wizard_sheet.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:medday_flow/services/custom_state_management.dart';
 
 class AddMedicationPage extends StatefulWidget {
@@ -40,6 +43,14 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
   final _dosageController = TextEditingController();
   final _descriptionController = TextEditingController();
   final _instructionsController = TextEditingController();
+  final _minHoursController = TextEditingController();
+  final _maxDailyDoseController = TextEditingController();
+  final _currentSupplyController = TextEditingController();
+  final _remainingRefillsController = TextEditingController();
+  final _rxNumberController = TextEditingController();
+  final _pharmacyNameController = TextEditingController();
+  final _pharmacyPhoneController = TextEditingController();
+  DateTime? _prescriptionExpiryDate;
 
   String _selectedColor = '#2563EB';
   String? _selectedSecondaryColor;
@@ -59,6 +70,7 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
   final List<DateTime> _selectedCustomDates = [];
   int _reminderMinutesBefore = 15;
   bool _isSaving = false;
+  bool _isScanningOcr = false;
 
   // ML Classification & Prediction variables
   Timer? _formulaDebounceTimer;
@@ -180,6 +192,21 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
       _dosage = widget.existingMedication!.dosage;
       _userManuallyOverrodeClass = widget.existingMedication!.medicationClass != null &&
           widget.existingMedication!.medicationClass!.trim().isNotEmpty;
+      if (widget.existingMedication!.currentSupply != null) {
+        _currentSupplyController.text =
+            widget.existingMedication!.currentSupply.toString();
+      }
+      if (widget.existingMedication!.remainingRefills != null) {
+        _remainingRefillsController.text =
+            widget.existingMedication!.remainingRefills.toString();
+      }
+      _rxNumberController.text = widget.existingMedication!.rxNumber ?? '';
+      _pharmacyNameController.text =
+          widget.existingMedication!.pharmacyName ?? '';
+      _pharmacyPhoneController.text =
+          widget.existingMedication!.pharmacyPhone ?? '';
+      _prescriptionExpiryDate =
+          widget.existingMedication!.prescriptionExpiryDate;
     }
 
     // Pre-fill schedule if editing existing schedule
@@ -200,6 +227,14 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
           ? List.from(widget.existingSchedule!.taperingSteps!)
           : null;
       _isTapering = widget.existingSchedule!.isTapering;
+      if (widget.existingSchedule!.minHoursBetweenDoses != null) {
+        _minHoursController.text =
+            widget.existingSchedule!.minHoursBetweenDoses.toString();
+      }
+      if (widget.existingSchedule!.maxDailyDoseAmount != null) {
+        _maxDailyDoseController.text =
+            widget.existingSchedule!.maxDailyDoseAmount.toString();
+      }
     } else {
       // Default initial time
       _selectedTimes.add(const TimeOfDay(hour: 8, minute: 0));
@@ -285,6 +320,102 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
     });
   }
 
+  Future<void> _handleScanBottleOrBox() async {
+    final source = await showModalBottomSheet<String>(
+      context: context,
+      builder: (sheetCtx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Scan with Camera'),
+              onTap: () => Navigator.pop(sheetCtx, 'camera'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Choose from Photo Library'),
+              onTap: () => Navigator.pop(sheetCtx, 'gallery'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || source == null) return;
+
+    setState(() => _isScanningOcr = true);
+    try {
+      final lines = source == 'camera'
+          ? await NativeOcrService.scanFromCamera()
+          : await NativeOcrService.scanFromGallery();
+      if (!mounted) return;
+
+      if (lines.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No readable label text detected.')),
+        );
+        return;
+      }
+
+      final activeMeds = context.read<MedicationProvider>().medications;
+      final parsed = NativeOcrService.parseOcrLines(
+        lines,
+        activeMedications: activeMeds,
+      );
+      if (!mounted) return;
+
+      setState(() {
+        if (parsed.medicationName != null && parsed.medicationName!.isNotEmpty) {
+          _nameController.text = parsed.medicationName!;
+        }
+        if (parsed.formula != null && parsed.formula!.isNotEmpty) {
+          _formulaController.text = parsed.formula!;
+        }
+        if (parsed.dosage != null && parsed.dosage! > 0) {
+          _dosage = parsed.dosage!;
+          _dosageController.text = parsed.dosage! == parsed.dosage!.roundToDouble()
+              ? parsed.dosage!.toInt().toString()
+              : parsed.dosage!.toString();
+        }
+        if (parsed.unit != null) {
+          _selectedUnit = parsed.unit!;
+        }
+        if (parsed.shape != null) {
+          _selectedShape = parsed.shape!;
+        }
+        if (parsed.medicationClass != null && !_userManuallyOverrodeClass) {
+          _selectedClass = parsed.medicationClass!;
+        }
+        _lastMlPrediction = parsed.mlPrediction;
+        _interactionAlerts = parsed.interactionAlerts;
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            parsed.hasAnyData
+                ? 'Scanned bottle details auto-filled (${lines.length} lines).'
+                : 'Scanned ${lines.length} lines; please verify fields.',
+          ),
+        ),
+      );
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message ?? 'Unable to scan prescription label.')),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Unable to scan prescription label.')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isScanningOcr = false);
+      }
+    }
+  }
+
   @override
   void dispose() {
     _formulaDebounceTimer?.cancel();
@@ -294,6 +425,13 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
     _dosageController.dispose();
     _descriptionController.dispose();
     _instructionsController.dispose();
+    _minHoursController.dispose();
+    _maxDailyDoseController.dispose();
+    _currentSupplyController.dispose();
+    _remainingRefillsController.dispose();
+    _rxNumberController.dispose();
+    _pharmacyNameController.dispose();
+    _pharmacyPhoneController.dispose();
     super.dispose();
   }
 
@@ -301,8 +439,9 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
     if (!_formKey.currentState!.validate()) return;
     _formKey.currentState!.save();
 
-    // Validate scheduling
-    if (_selectedTimes.isEmpty) {
+    // Validate scheduling (PRN / as-needed medications do not require fixed times)
+    if (_selectedFrequency != MedicationFrequency.asNeeded &&
+        _selectedTimes.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please add at least one intake time')),
       );
@@ -366,6 +505,18 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
         linkedTaskId: _isHabitStacked ? _linkedTaskId : null,
         linkedTaskTitle: _isHabitStacked ? _linkedTaskTitle : null,
         triggerOffsetMinutes: _isHabitStacked ? _triggerOffsetMinutes : 0,
+        currentSupply: double.tryParse(_currentSupplyController.text.trim()),
+        remainingRefills: int.tryParse(_remainingRefillsController.text.trim()),
+        rxNumber: _rxNumberController.text.trim().isEmpty
+            ? null
+            : _rxNumberController.text.trim(),
+        pharmacyName: _pharmacyNameController.text.trim().isEmpty
+            ? null
+            : _pharmacyNameController.text.trim(),
+        pharmacyPhone: _pharmacyPhoneController.text.trim().isEmpty
+            ? null
+            : _pharmacyPhoneController.text.trim(),
+        prescriptionExpiryDate: _prescriptionExpiryDate,
       );
 
       final schedule = MedicationSchedule(
@@ -388,11 +539,42 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
         linkedTaskTitle: _isHabitStacked ? _linkedTaskTitle : null,
         triggerOffsetMinutes: _isHabitStacked ? _triggerOffsetMinutes : 0,
         taperingSteps: _isTapering ? _taperingSteps : null,
+        minHoursBetweenDoses: _selectedFrequency == MedicationFrequency.asNeeded
+            ? double.tryParse(_minHoursController.text.trim())
+            : null,
+        maxDailyDoseAmount: _selectedFrequency == MedicationFrequency.asNeeded
+            ? double.tryParse(_maxDailyDoseController.text.trim())
+            : null,
       );
+
+      bool updatePreviousTodayDoses = false;
+      if (widget.existingMedication != null && widget.existingSchedule != null) {
+        final diff = MedicationEditDiff.compare(
+          oldMedication: widget.existingMedication!,
+          newMedication: medication,
+          oldSchedule: widget.existingSchedule!,
+          newSchedule: schedule,
+        );
+        if (diff.hasTimingOrDosageChanges &&
+            medProvider.hasPreviousTodayIntakesForMedication(
+              medication.medicationId,
+            )) {
+          final bool? choice = await _showTimingDoseScopeSheet();
+          if (!mounted) return;
+          if (choice == null) {
+            setState(() {
+              _isSaving = false;
+            });
+            return;
+          }
+          updatePreviousTodayDoses = choice;
+        }
+      }
 
       await medProvider.saveMedication(
         medication: medication,
         schedule: schedule,
+        updatePreviousTodayDoses: updatePreviousTodayDoses,
       );
 
       if (mounted) {
@@ -421,6 +603,137 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
         });
       }
     }
+  }
+
+  Future<bool?> _showTimingDoseScopeSheet() {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) {
+        return Container(
+          decoration: AppElevation.decoration(
+            sheetCtx,
+            ElevationTier.floating,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+            isBottomDock: true,
+          ),
+          padding: EdgeInsets.fromLTRB(
+            20,
+            12,
+            20,
+            20 + MediaQuery.of(sheetCtx).viewPadding.bottom,
+          ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 16),
+                    decoration: BoxDecoration(
+                      color: isDark ? Colors.white24 : Colors.black12,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF2563EB).withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(
+                        Icons.schedule_rounded,
+                        color: Color(0xFF2563EB),
+                        size: 22,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Text(
+                        'Apply Timing & Dose Changes',
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Medicine details (name, shape & color) update everywhere automatically. How should we apply your timing or dose changes?',
+                  style: TextStyle(
+                    fontSize: 14,
+                    height: 1.4,
+                    color: isDark ? Colors.white70 : Colors.black87,
+                  ),
+                ),
+                const SizedBox(height: 20),
+                ElevatedButton(
+                  onPressed: () => Navigator.of(sheetCtx).pop(false),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF2563EB),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 14,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      'Next Due & Future Doses Only',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton(
+                  onPressed: () => Navigator.of(sheetCtx).pop(true),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 14,
+                    ),
+                    side: BorderSide(
+                      color: isDark ? Colors.white24 : Colors.black26,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      "Also Update Today's Previous Doses",
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   Future<void> _addTime() async {
@@ -550,6 +863,185 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
           },
         ),
       ],
+    );
+  }
+
+  Widget _buildPrnGuardrailsSection() {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: isDark ? const Color(0xFF1E293B) : const Color(0xFFFFFBEB),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: const Color(0xFFF59E0B).withValues(alpha: 0.35),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.shield_outlined, size: 18, color: Color(0xFFD97706)),
+                SizedBox(width: 8),
+                Text(
+                  'PRN Safety Guardrails',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: TextFormField(
+                    controller: _minHoursController,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Min Hours Apart',
+                      hintText: 'e.g. 6',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextFormField(
+                    controller: _maxDailyDoseController,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: InputDecoration(
+                      labelText: 'Max 24h (${_selectedUnit.name})',
+                      hintText: 'e.g. 4000',
+                      border: const OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPharmacyRefillCard() {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Pharmacy & Refill Tracking (Optional)',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: TextFormField(
+                    controller: _currentSupplyController,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: InputDecoration(
+                      labelText: 'Supply On Hand (${_selectedUnit.name})',
+                      hintText: 'e.g. 30',
+                      border: const OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextFormField(
+                    controller: _remainingRefillsController,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Remaining Refills',
+                      hintText: 'e.g. 2',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: TextFormField(
+                    controller: _pharmacyNameController,
+                    decoration: const InputDecoration(
+                      labelText: 'Pharmacy Name',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextFormField(
+                    controller: _pharmacyPhoneController,
+                    keyboardType: TextInputType.phone,
+                    decoration: const InputDecoration(
+                      labelText: 'Pharmacy Phone',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: TextFormField(
+                    controller: _rxNumberController,
+                    decoration: const InputDecoration(
+                      labelText: 'Rx Number',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () async {
+                      final picked = await showDatePicker(
+                        context: context,
+                        initialDate: _prescriptionExpiryDate ??
+                            DateTime.now().add(const Duration(days: 90)),
+                        firstDate: DateTime.now(),
+                        lastDate: DateTime.now().add(const Duration(days: 1825)),
+                      );
+                      if (!mounted) return;
+                      if (picked != null) {
+                        setState(() => _prescriptionExpiryDate = picked);
+                      }
+                    },
+                    icon: const Icon(Icons.event_outlined, size: 16),
+                    label: Text(
+                      _prescriptionExpiryDate == null
+                          ? 'Rx Expiry'
+                          : '${_prescriptionExpiryDate!.month}/${_prescriptionExpiryDate!.day}/${_prescriptionExpiryDate!.year}',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1217,20 +1709,14 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
                   // --------------------------------------------------------
                   // Visual Studio & Form Factor Card (Shape, Color, 3D Pill)
                   // --------------------------------------------------------
-                  Card(
-                    elevation: 1.5,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(18),
-                      side: BorderSide(
-                        color: isDark ? Colors.white.withValues(alpha: 0.08) : const Color(0xFFE2E8F0),
-                        width: 1.0,
-                      ),
-                    ),
-                child: Padding(
-                  padding: const EdgeInsets.all(18.0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
+                  ElevatedSurface(
+                    tier: ElevationTier.hero,
+                    borderRadius: BorderRadius.circular(20),
+                    accentColor: _parseColor(_selectedColor),
+                    padding: const EdgeInsets.all(18.0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
                       Row(
                         children: [
                           Container(
@@ -1542,7 +2028,6 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
                     ],
                   ),
                 ),
-              ),
               const SizedBox(height: 16),
 
               // Medication Details Card
@@ -1552,12 +2037,41 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'Medication Details',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                        ),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        alignment: WrapAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'Medication Details',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          Tooltip(
+                            message: 'Scan bottle or blister pack label',
+                            child: OutlinedButton.icon(
+                              onPressed: _isScanningOcr ? null : _handleScanBottleOrBox,
+                              icon: _isScanningOcr
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.document_scanner_outlined, size: 17),
+                              label: Text(_isScanningOcr ? 'Scanning...' : 'Scan Bottle / Box'),
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 16),
                       TextFormField(
@@ -1833,14 +2347,15 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
                     ],
                   ),
                 ),
-              ),
+                  ),
               const SizedBox(height: 16),
 
               // Scheduling Section Card
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16.0),
-                  child: Column(
+              ElevatedSurface(
+                tier: ElevationTier.card,
+                borderRadius: BorderRadius.circular(18),
+                padding: const EdgeInsets.all(16.0),
+                child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
@@ -1852,6 +2367,8 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
                       ),
                       const SizedBox(height: 16),
                       _buildFrequencySection(),
+                      if (_selectedFrequency == MedicationFrequency.asNeeded)
+                        _buildPrnGuardrailsSection(),
                       _buildTaperingSection(),
                       _buildHabitStackingSection(),
                       _buildDaysSection(),
@@ -1862,7 +2379,8 @@ class _AddMedicationPageState extends State<AddMedicationPage> {
                     ],
                   ),
                 ),
-              ),
+              const SizedBox(height: 16),
+              _buildPharmacyRefillCard(),
               const SizedBox(height: 24),
 
               ElevatedButton(

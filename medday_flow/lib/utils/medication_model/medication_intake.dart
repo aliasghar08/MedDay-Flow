@@ -178,6 +178,11 @@ class MedicationIntake {
       'medicationId': schedule.medication.medicationId,
       'schedule': schedule.toMap(),
       'medicationName': schedule.medication.name,
+      'formula': schedule.medication.formula,
+      'drugClass': schedule.medication.medicationClass,
+      'shape': schedule.medication.shape,
+      'colorHex': schedule.medication.color,
+      'secondaryColorHex': schedule.medication.secondaryColor,
       'dosage': schedule.medication.dosage,
       'unit': schedule.medication.unit.name,
       'scheduledTime': Timestamp.fromDate(scheduledTime.toUtc()),
@@ -217,6 +222,11 @@ class MedicationIntake {
       final med = Medication(
         medicationId: medId,
         name: medName,
+        formula: map['formula'] as String?,
+        medicationClass: map['drugClass'] as String?,
+        shape: (map['shape'] as String?) ?? 'capsule',
+        color: (map['colorHex'] as String?) ?? '#3498db',
+        secondaryColor: map['secondaryColorHex'] as String?,
         dosage: dosage,
         unit: DosageUnit.values.firstWhere((e) => e.name == unitStr, orElse: () => DosageUnit.tablet),
       );

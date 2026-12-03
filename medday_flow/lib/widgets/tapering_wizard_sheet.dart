@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:medday_flow/models/tapering_model.dart';
 import 'package:medday_flow/utils/medication_model/frequency_and_dosage.dart';
+import 'package:medday_flow/widgets/app_elevation.dart';
 import 'package:medday_flow/widgets/premium_animations.dart';
 
 enum TaperingDirection {
@@ -144,9 +145,11 @@ class _TaperingWizardSheetState extends State<TaperingWizardSheet> {
       constraints: BoxConstraints(
         maxHeight: MediaQuery.of(context).size.height * 0.90,
       ),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+      decoration: AppElevation.decoration(
+        context,
+        ElevationTier.floating,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        isBottomDock: true,
       ),
       child: SafeArea(
         child: Column(

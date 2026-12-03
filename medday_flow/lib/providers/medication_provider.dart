@@ -5,6 +5,7 @@ import 'package:medday_flow/utils/medication_model/frequency_and_dosage.dart';
 import 'package:medday_flow/utils/medication_model/medication_intake.dart';
 import 'package:medday_flow/utils/medication_model/medication_model.dart';
 import 'package:medday_flow/utils/medication_model/medication_schedule_model.dart';
+import 'package:medday_flow/utils/medication_model/symptom_log.dart';
 import 'package:medday_flow/models/care_circle_model.dart';
 import 'package:medday_flow/services/sync/sync_manager.dart';
 import 'package:medday_flow/services/personalization_service.dart';
@@ -12,6 +13,7 @@ import 'package:medday_flow/services/analytics_service.dart';
 import 'package:medday_flow/models/drug_interaction_model.dart';
 import 'package:medday_flow/services/drug_interaction_service.dart';
 import 'package:medday_flow/services/medication_analytics_service.dart';
+import 'package:medday_flow/services/native_preferences_service.dart';
 import 'package:medday_flow/services/native_siri_service.dart';
 import 'package:medday_flow/utils/catalog.dart';
 import 'package:flutter/material.dart';
@@ -26,6 +28,49 @@ class StorageOptimizationResult {
     required this.success,
     required this.message,
   });
+}
+
+/// Result of evaluating PRN cooldown and 24-hour cumulative molecule ceiling.
+class PrnSafetyStatus {
+  final Duration? cooldownRemaining;
+  final double cumulative24h;
+  final double? maxDailyDoseAmount;
+  final double nextDoseAmount;
+
+  const PrnSafetyStatus({
+    this.cooldownRemaining,
+    required this.cumulative24h,
+    this.maxDailyDoseAmount,
+    required this.nextDoseAmount,
+  });
+
+  bool get isCooldownActive =>
+      cooldownRemaining != null && cooldownRemaining! > Duration.zero;
+
+  bool get wouldExceedDailyCeiling =>
+      maxDailyDoseAmount != null &&
+      maxDailyDoseAmount! > 0 &&
+      (cumulative24h + nextDoseAmount) > maxDailyDoseAmount!;
+
+  bool get hasWarning => isCooldownActive || wouldExceedDailyCeiling;
+}
+
+/// Forecasted supply & run-out calculation for a medication.
+class RefillForecast {
+  final Medication medication;
+  final double dailyBurnRate;
+  final double? daysOfSupplyRemaining;
+  final DateTime? estimatedRunOutDate;
+
+  const RefillForecast({
+    required this.medication,
+    required this.dailyBurnRate,
+    this.daysOfSupplyRemaining,
+    this.estimatedRunOutDate,
+  });
+
+  bool get isLowStock =>
+      daysOfSupplyRemaining != null && daysOfSupplyRemaining! <= 5.0;
 }
 
 class MedicationProvider extends ChangeNotifier {
@@ -56,8 +101,12 @@ class MedicationProvider extends ChangeNotifier {
   StreamSubscription<QuerySnapshot>? _medicationsSubscription;
   StreamSubscription<QuerySnapshot>? _schedulesSubscription;
   StreamSubscription<DocumentSnapshot>? _userProfileSubscription;
+  StreamSubscription<QuerySnapshot>? _symptomLogsSubscription;
   final Map<String, StreamSubscription<QuerySnapshot>> _intakesSubscriptions =
       {};
+
+  List<SymptomLog> _symptomLogs = [];
+  List<SymptomLog> get symptomLogs => List.unmodifiable(_symptomLogs);
 
   /// Periodic timer to re-compute intakes (catches pending → missed transitions)
   Timer? _periodicRefreshTimer;
@@ -545,6 +594,13 @@ class MedicationProvider extends ChangeNotifier {
       };
     }).toList();
 
+    bool maskWidgetMedNames = false;
+    try {
+      final prefs = await NativePreferencesService.getInstance();
+      maskWidgetMedNames =
+          prefs.getBool(NativeSiriService.prefsKeyMaskWidgetMedNames) ?? false;
+    } catch (_) {}
+
     await NativeSiriService.syncSnapshot(
       medications: activeMedsList,
       dueNextId: next?.schedule.medication.medicationId,
@@ -555,10 +611,12 @@ class MedicationProvider extends ChangeNotifier {
       dueNextTime: dueNextTime,
       dueNextSafety: dueNextSafety,
       dueNextColor: dueNextColor,
+      dueNextShape: next?.schedule.medication.shape,
       remainingCount: remaining,
       takenCount: takenIntakesCount,
       totalCount: totalIntakesCount,
       adherenceRate: adherencePercentage,
+      maskWidgetMedNames: maskWidgetMedNames,
       dependentName: _activeProfile.isDependent ? _activeProfile.displayName : null,
     );
   }
@@ -849,6 +907,7 @@ class MedicationProvider extends ChangeNotifier {
       _medicationsSubscription?.cancel();
       _schedulesSubscription?.cancel();
       _userProfileSubscription?.cancel();
+      _symptomLogsSubscription?.cancel();
       _hasReceivedLiveIntakeSnapshot = false;
       _allowCachedSweepFallback = false;
       _intakeCacheFallbackTimer?.cancel();
@@ -942,7 +1001,22 @@ class MedicationProvider extends ChangeNotifier {
             _checkInitialLoadingComplete();
           });
 
-      // 3. Start periodic timers for automatic intake lifecycle management
+      // 3. Subscribe to symptom & vitals logs
+      _symptomLogsSubscription = targetRoot
+          .collection('symptom_logs')
+          .orderBy('timestamp', descending: true)
+          .limit(200)
+          .snapshots()
+          .listen((snapshot) {
+            _symptomLogs = snapshot.docs
+                .map((doc) => SymptomLog.fromMap(doc.data(), doc.id))
+                .toList();
+            notifyListeners();
+          }, onError: (error) {
+            debugPrint('⚠️ Symptom logs stream error: $error');
+          });
+
+      // 4. Start periodic timers for automatic intake lifecycle management
       _startPeriodicTimers();
     } catch (e) {
       debugPrint('❌ Error loading medications: $e');
@@ -1470,10 +1544,116 @@ class MedicationProvider extends ChangeNotifier {
     }());
   }
 
-  /// Add or update a medication and its schedule optimistically and commit atomically via WriteBatch
+  /// Resolves the live [Medication] record for an intake so cards always reflect
+  /// the latest intrinsic attributes (name, shape, colors, formula, class),
+  /// falling back to the intake's snapshot only if the medication was deleted.
+  Medication resolveMedicationForIntake(MedicationIntake intake) {
+    final id = intake.schedule.medication.medicationId;
+    for (final med in _medications) {
+      if (med.medicationId == id) return med;
+    }
+    return intake.schedule.medication;
+  }
+
+  /// Returns true if [medicationId] already has logged (`taken`, `skipped`,
+  /// `missed`) or elapsed (`scheduledTime < now`) intakes in today's waking day.
+  bool hasPreviousTodayIntakesForMedication(
+    String medicationId, {
+    DateTime? now,
+  }) {
+    final referenceNow = now ?? DateTime.now();
+    final logicalToday = MedicationIntake.getLogicalDate(
+      referenceNow,
+      cutoffHour: _wakingDayCutoffHour,
+    );
+    final Map<String, MedicationIntake> todayCandidates = {};
+    for (final intake in _rawRecordedIntakes.values) {
+      if (intake.schedule.medication.medicationId == medicationId &&
+          intake.isForLogicalDate(
+            logicalToday,
+            cutoffHour: _wakingDayCutoffHour,
+          )) {
+        todayCandidates[intake.intakeId] = intake;
+      }
+    }
+    for (final intake in _selectedDateIntakes) {
+      if (intake.schedule.medication.medicationId == medicationId &&
+          intake.isForLogicalDate(
+            logicalToday,
+            cutoffHour: _wakingDayCutoffHour,
+          )) {
+        todayCandidates.putIfAbsent(intake.intakeId, () => intake);
+      }
+    }
+    for (final intake in todayCandidates.values) {
+      if (intake.status == IntakeStatus.taken ||
+          intake.status == IntakeStatus.skipped ||
+          intake.status == IntakeStatus.missed) {
+        return true;
+      }
+      if (intake.status == IntakeStatus.pending &&
+          intake.scheduledTime.isBefore(referenceNow)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  MedicationIntake _applyIntrinsicMedicationToIntake(
+    MedicationIntake intake,
+    Medication updatedMed,
+    MedicationSchedule updatedSchedule,
+  ) {
+    final preservedMed = intake.schedule.medication.copyWith(
+      name: updatedMed.name,
+      formula: updatedMed.formula,
+      medicationClass: updatedMed.medicationClass,
+      shape: updatedMed.shape,
+      color: updatedMed.color,
+      secondaryColor: updatedMed.secondaryColor,
+      description: updatedMed.description,
+      icon: updatedMed.icon,
+      pharmacyName: updatedMed.pharmacyName,
+      rxNumber: updatedMed.rxNumber,
+      pharmacyPhone: updatedMed.pharmacyPhone,
+      prescriptionExpiryDate: updatedMed.prescriptionExpiryDate,
+    );
+    final preservedSched = intake.schedule.copyWith(
+      medication: preservedMed,
+      instructions: updatedSchedule.instructions,
+    );
+    return intake.copyWith(schedule: preservedSched);
+  }
+
+  Future<void> _commitChunkedBatchOps(
+    List<void Function(WriteBatch batch)> ops,
+  ) async {
+    const int maxBatchSize = 450;
+    for (int i = 0; i < ops.length; i += maxBatchSize) {
+      final chunk = ops.sublist(
+        i,
+        i + maxBatchSize > ops.length ? ops.length : i + maxBatchSize,
+      );
+      final batch = _firestore.batch();
+      for (final op in chunk) {
+        op(batch);
+      }
+      await batch.commit();
+    }
+  }
+
+  /// Add or update a medication and its schedule optimistically and commit atomically via WriteBatch.
+  ///
+  /// When editing an existing medication:
+  /// - Intrinsic medicine changes (name, shape, color, formula, class, instructions)
+  ///   propagate globally across all historical and today's intakes.
+  /// - Timing & dosage changes immediately update today's upcoming & future doses,
+  ///   and optionally update today's previous doses when [updatePreviousTodayDoses] is true.
   Future<void> saveMedication({
     required Medication medication,
     required MedicationSchedule schedule,
+    bool updatePreviousTodayDoses = false,
+    DateTime? referenceNow,
   }) async {
     if (isCurrentProfileReadOnly) {
       debugPrint('⚠️ Cannot save medication in read-only caregiver view');
@@ -1482,6 +1662,33 @@ class MedicationProvider extends ChangeNotifier {
 
     final prevMedications = List<Medication>.from(_medications);
     final prevSchedules = List<MedicationSchedule>.from(_schedules);
+    final prevRawRecorded = Map<String, MedicationIntake>.from(
+      _rawRecordedIntakes,
+    );
+
+    Medication? oldMed;
+    for (final m in _medications) {
+      if (m.medicationId == medication.medicationId) {
+        oldMed = m;
+        break;
+      }
+    }
+    MedicationSchedule? oldSchedule;
+    for (final s in _schedules) {
+      if (s.scheduleId == schedule.scheduleId) {
+        oldSchedule = s;
+        break;
+      }
+    }
+
+    final MedicationEditDiff? editDiff = (oldMed != null && oldSchedule != null)
+        ? MedicationEditDiff.compare(
+            oldMedication: oldMed,
+            newMedication: medication,
+            oldSchedule: oldSchedule,
+            newSchedule: schedule,
+          )
+        : null;
 
     // 1. Optimistically update local collections in <1ms so UI cards reflect changes immediately
     final medIdx = _medications.indexWhere(
@@ -1504,36 +1711,233 @@ class MedicationProvider extends ChangeNotifier {
 
     _partitionActiveRegimens();
 
+    final List<String> stalePendingIdsToDelete = [];
+    final List<MedicationIntake> previousIntakesToUpdate = [];
+
+    if (editDiff != null) {
+      // A) Intrinsic Medicine Changes -> Global propagation across all in-memory intakes
+      if (editDiff.hasIntrinsicMedicineChanges) {
+        for (final entry in _rawRecordedIntakes.entries.toList()) {
+          if (entry.value.schedule.medication.medicationId ==
+              medication.medicationId) {
+            _rawRecordedIntakes[entry.key] = _applyIntrinsicMedicationToIntake(
+              entry.value,
+              medication,
+              schedule,
+            );
+          }
+        }
+        for (int i = 0; i < _selectedDateIntakes.length; i++) {
+          final intake = _selectedDateIntakes[i];
+          if (intake.schedule.medication.medicationId ==
+              medication.medicationId) {
+            final updated = _applyIntrinsicMedicationToIntake(
+              intake,
+              medication,
+              schedule,
+            );
+            _selectedDateIntakes[i] = updated;
+            _selectedDateIntakesById[updated.intakeId] = updated;
+          }
+        }
+      }
+
+      // B) Timing & Dosage Changes -> Forward-first reconciliation + optional previous-dose update
+      if (editDiff.hasTimingOrDosageChanges) {
+        final now = referenceNow ?? DateTime.now();
+        final logicalToday = MedicationIntake.getLogicalDate(
+          now,
+          cutoffHour: _wakingDayCutoffHour,
+        );
+        final newTodayIntakes = schedule.generateIntakesForDate(logicalToday);
+        final newTodayById = {
+          for (final i in newTodayIntakes) i.intakeId: i,
+        };
+        final activeStep = schedule.getActiveTaperingStep(logicalToday);
+        final effectiveNewDose = activeStep?.dosageAmount ?? medication.dosage;
+
+        for (final entry in _rawRecordedIntakes.entries.toList()) {
+          final existing = entry.value;
+          if (existing.schedule.medication.medicationId !=
+              medication.medicationId) {
+            continue;
+          }
+          if (!existing.isForLogicalDate(
+            logicalToday,
+            cutoffHour: _wakingDayCutoffHour,
+          )) {
+            continue;
+          }
+
+          if (existing.status == IntakeStatus.pending) {
+            if (newTodayById.containsKey(existing.intakeId)) {
+              _rawRecordedIntakes[existing.intakeId] = existing.copyWith(
+                schedule: newTodayById[existing.intakeId]!.schedule,
+              );
+            } else if (!existing.scheduledTime.isBefore(now) ||
+                updatePreviousTodayDoses ||
+                !existing.isOverdue(now)) {
+              _rawRecordedIntakes.remove(existing.intakeId);
+              stalePendingIdsToDelete.add(existing.intakeId);
+            }
+          } else if (updatePreviousTodayDoses) {
+            DateTime updatedScheduledTime = existing.scheduledTime;
+            if (editDiff.hasTimeChange &&
+                oldSchedule!.timesPerDay.length == schedule.timesPerDay.length &&
+                schedule.timesPerDay.isNotEmpty) {
+              final oldIdx = oldSchedule.timesPerDay.indexWhere(
+                (t) =>
+                    t.hour == existing.scheduledTime.hour &&
+                    t.minute == existing.scheduledTime.minute,
+              );
+              if (oldIdx >= 0) {
+                final newTime = schedule.timesPerDay[oldIdx];
+                updatedScheduledTime = DateTime(
+                  existing.scheduledTime.year,
+                  existing.scheduledTime.month,
+                  existing.scheduledTime.day,
+                  newTime.hour,
+                  newTime.minute,
+                );
+              }
+            }
+            final updatedMedForPrev = existing.schedule.medication.copyWith(
+              name: medication.name,
+              formula: medication.formula,
+              medicationClass: medication.medicationClass,
+              shape: medication.shape,
+              color: medication.color,
+              secondaryColor: medication.secondaryColor,
+              description: medication.description,
+              icon: medication.icon,
+              dosage: effectiveNewDose,
+              unit: medication.unit,
+              pharmacyName: medication.pharmacyName,
+              rxNumber: medication.rxNumber,
+              pharmacyPhone: medication.pharmacyPhone,
+              prescriptionExpiryDate: medication.prescriptionExpiryDate,
+            );
+            final updatedSchedForPrev = schedule.copyWith(
+              medication: updatedMedForPrev,
+            );
+            final updatedIntake = existing.copyWith(
+              schedule: updatedSchedForPrev,
+              scheduledTime: updatedScheduledTime,
+              dosageTaken: existing.status == IntakeStatus.taken
+                  ? effectiveNewDose
+                  : existing.dosageTaken,
+            );
+            _rawRecordedIntakes[updatedIntake.intakeId] = updatedIntake;
+            previousIntakesToUpdate.add(updatedIntake);
+          }
+        }
+      }
+    }
+
     // Recompute today's intakes synchronously in memory & notify listeners immediately
     _computeFinalIntakes(_selectedDate, autoMarkMissed: false);
     _scheduleCoalescedRetrigger();
 
     if (_userId == null) return;
 
-    // 2. Commit medication + schedule atomically in a single Firestore batch in the background
+    // 2. Commit medication + schedule + propagated intake updates in chunked WriteBatches
     unawaited(() async {
       try {
         final userDoc = _getTargetRootDoc();
-        final batch = _firestore.batch();
+        final List<void Function(WriteBatch)> ops = [];
 
         final medRef = userDoc
             .collection('medications')
             .doc(medication.medicationId);
-        batch.set(medRef, medication.toMap(), SetOptions(merge: true));
+        ops.add((b) => b.set(medRef, medication.toMap(), SetOptions(merge: true)));
 
         final schedRef = userDoc.collection('schedules').doc(schedule.scheduleId);
         final scheduleMap = schedule.toMap();
         if (schedule.endDate == null) {
           scheduleMap['endDate'] = FieldValue.delete();
         }
-        batch.set(schedRef, scheduleMap, SetOptions(merge: true));
+        ops.add((b) => b.set(schedRef, scheduleMap, SetOptions(merge: true)));
 
-        await batch.commit();
+        final intakesCol = medRef.collection('intakes');
+
+        if (editDiff != null && editDiff.hasIntrinsicMedicineChanges) {
+          QuerySnapshot<Map<String, dynamic>>? intakesSnap;
+          try {
+            intakesSnap = await intakesCol.get();
+          } catch (_) {
+            try {
+              intakesSnap = await intakesCol.get(
+                const GetOptions(source: Source.cache),
+              );
+            } catch (_) {}
+          }
+          if (intakesSnap != null) {
+            for (final doc in intakesSnap.docs) {
+              if (stalePendingIdsToDelete.contains(doc.id)) continue;
+              final data = doc.data();
+              final Map<String, dynamic> updatePayload = {
+                'medicationName': medication.name,
+                'formula': medication.formula,
+                'drugClass': medication.medicationClass,
+                'shape': medication.shape,
+                'colorHex': medication.color,
+                'secondaryColorHex': medication.secondaryColor,
+                'updatedAt': Timestamp.now(),
+              };
+              if (data['schedule'] is Map) {
+                final existingSchedMap = Map<String, dynamic>.from(
+                  data['schedule'] as Map,
+                );
+                existingSchedMap['instructions'] = schedule.instructions;
+                if (existingSchedMap['medication'] is Map) {
+                  final existingMedMap = Map<String, dynamic>.from(
+                    existingSchedMap['medication'] as Map,
+                  );
+                  existingMedMap['name'] = medication.name;
+                  existingMedMap['formula'] = medication.formula;
+                  existingMedMap['medicationClass'] =
+                      medication.medicationClass;
+                  existingMedMap['shape'] = medication.shape;
+                  existingMedMap['color'] = medication.color;
+                  existingMedMap['secondaryColor'] = medication.secondaryColor;
+                  existingMedMap['description'] = medication.description;
+                  existingMedMap['icon'] = medication.icon;
+                  existingMedMap['pharmacyName'] = medication.pharmacyName;
+                  existingMedMap['rxNumber'] = medication.rxNumber;
+                  existingMedMap['pharmacyPhone'] = medication.pharmacyPhone;
+                  existingSchedMap['medication'] = existingMedMap;
+                }
+                updatePayload['schedule'] = existingSchedMap;
+              }
+              ops.add(
+                (b) => b.set(doc.reference, updatePayload, SetOptions(merge: true)),
+              );
+            }
+          }
+        }
+
+        for (final staleId in stalePendingIdsToDelete) {
+          ops.add((b) => b.delete(intakesCol.doc(staleId)));
+        }
+        for (final prevIntake in previousIntakesToUpdate) {
+          ops.add(
+            (b) => b.set(
+              intakesCol.doc(prevIntake.intakeId),
+              prevIntake.toMap(),
+              SetOptions(merge: true),
+            ),
+          );
+        }
+
+        await _commitChunkedBatchOps(ops);
       } catch (e) {
         debugPrint('❌ Error saving medication batch: $e');
         _errorMessage = 'Failed to save medication: $e';
         _medications = prevMedications;
         _schedules = prevSchedules;
+        _rawRecordedIntakes
+          ..clear()
+          ..addAll(prevRawRecorded);
         _partitionActiveRegimens();
         _computeFinalIntakes(_selectedDate, autoMarkMissed: false);
       }
@@ -1682,7 +2086,30 @@ class MedicationProvider extends ChangeNotifier {
 
   /// Schedule notifications for all upcoming pending intakes today & tomorrow.
   /// Uses deterministic signature diffing to skip redundant native platform IPC calls.
+  bool _smartwatchCompactAlerts = false;
+  bool get smartwatchCompactAlerts => _smartwatchCompactAlerts;
+
+  Future<void> setSmartwatchCompactAlerts(bool enabled) async {
+    _smartwatchCompactAlerts = enabled;
+    final prefs = await NativePreferencesService.getInstance();
+    await prefs.setBool(NativeAlarmHelper.prefsKeySmartwatchCompactAlerts, enabled);
+    await NativeAlarmHelper.clearAlarmSignature();
+    _scheduleMedicationNotifications(force: true);
+    notifyListeners();
+  }
+
   void _scheduleMedicationNotifications({bool force = false}) {
+    unawaited(_scheduleMedicationNotificationsAsync(force: force));
+  }
+
+  Future<void> _scheduleMedicationNotificationsAsync({bool force = false}) async {
+    try {
+      final prefs = await NativePreferencesService.getInstance();
+      _smartwatchCompactAlerts =
+          prefs.getBool(NativeAlarmHelper.prefsKeySmartwatchCompactAlerts) ??
+              _smartwatchCompactAlerts;
+    } catch (_) {}
+
     final now = DateTime.now();
     final logicalToday = MedicationIntake.getLogicalDate(now);
     final logicalTomorrow = logicalToday.add(const Duration(days: 1));
@@ -1705,7 +2132,12 @@ class MedicationProvider extends ChangeNotifier {
 
         if (reminderTime.isAfter(now)) {
           final alarmId = _getNotificationId(intake.intakeId);
-          final title = '💊 Time for ${med.name}';
+          final title = NativeAlarmHelper.formatMedicationNotificationTitle(
+            medicationName: med.name,
+            dosage: med.dosage,
+            unit: med.unit.name,
+            compact: _smartwatchCompactAlerts,
+          );
           final body =
               'Take ${med.dosage} ${med.unit.name}${schedule.instructions != null && schedule.instructions!.isNotEmpty ? ' (${schedule.instructions})' : ''}';
 
@@ -1718,19 +2150,21 @@ class MedicationProvider extends ChangeNotifier {
               'type': 'medication',
               'intakeId': intake.intakeId,
               'medicationId': med.medicationId,
+              'medicationName': med.name,
             },
           ));
         }
       }
     }
 
-    NativeAlarmHelper.scheduleAlarmsBatchIfChanged(
-      alarms: alarmRequests,
-      force: force,
-    ).catchError((e) {
+    try {
+      await NativeAlarmHelper.scheduleAlarmsBatchIfChanged(
+        alarms: alarmRequests,
+        force: force,
+      );
+    } catch (e) {
       debugPrint('Error scheduling batch alarms for intakes: $e');
-      return false;
-    });
+    }
   }
 
   /// Deterministic integer ID for notifications
@@ -2125,12 +2559,241 @@ class MedicationProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ═══════════════════════════════════════════════════════════════════════════
+  // FEATURE 3: POST-DOSE SYMPTOM, SIDE-EFFECT & VITALS JOURNAL
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  List<SymptomLog> symptomLogsForMedication(String medicationId) {
+    return _symptomLogs
+        .where((s) => s.medicationId == medicationId)
+        .toList();
+  }
+
+  Future<SymptomLog> logSymptom({
+    String? medicationId,
+    List<String> symptomTags = const [],
+    int? systolicBp,
+    int? diastolicBp,
+    double? bloodGlucose,
+    double? weight,
+    String? notes,
+    DateTime? timestamp,
+  }) async {
+    final ts = timestamp ?? DateTime.now();
+    final log = SymptomLog(
+      medicationId: medicationId,
+      logicalDate: MedicationIntake.getLogicalDate(ts),
+      timestamp: ts,
+      symptomTags: symptomTags,
+      systolicBp: systolicBp,
+      diastolicBp: diastolicBp,
+      bloodGlucose: bloodGlucose,
+      weight: weight,
+      notes: notes,
+    );
+
+    _symptomLogs = [log, ..._symptomLogs];
+    notifyListeners();
+
+    if (_userId != null) {
+      try {
+        await _getTargetRootDoc()
+            .collection('symptom_logs')
+            .doc(log.id)
+            .set(log.toMap());
+      } catch (e) {
+        debugPrint('⚠️ Offline/queued symptom log write: $e');
+      }
+    }
+    return log;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // FEATURE 4: SMART PRN COOLDOWN & 24-HOUR CUMULATIVE MOLECULE CEILING
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  PrnSafetyStatus evaluatePrnSafety(
+    MedicationSchedule schedule, {
+    double? nextDoseAmount,
+    DateTime? now,
+  }) {
+    final refNow = now ?? DateTime.now();
+    final doseAmount = nextDoseAmount ?? schedule.medication.dosage;
+    final recordedList = _rawRecordedIntakes.values.toList();
+
+    Duration? cooldownRemaining;
+    final minHours = schedule.minHoursBetweenDoses;
+    if (minHours != null && minHours > 0) {
+      DateTime? lastTakenAt;
+      for (final intake in recordedList) {
+        if (intake.status != IntakeStatus.taken) continue;
+        if (intake.schedule.medication.medicationId !=
+            schedule.medication.medicationId) {
+          continue;
+        }
+        final t = intake.actualTime ?? intake.scheduledTime;
+        if (t.isAfter(refNow)) continue;
+        if (lastTakenAt == null || t.isAfter(lastTakenAt)) {
+          lastTakenAt = t;
+        }
+      }
+      if (lastTakenAt != null) {
+        final safeAt = lastTakenAt.add(
+          Duration(minutes: (minHours * 60).round()),
+        );
+        if (safeAt.isAfter(refNow)) {
+          cooldownRemaining = safeAt.difference(refNow);
+        }
+      }
+    }
+
+    final cumulative24h = DrugInteractionService.calculateCumulativeMolecule24h(
+      candidate: schedule.medication,
+      intakes: recordedList,
+      referenceTime: refNow,
+    );
+
+    return PrnSafetyStatus(
+      cooldownRemaining: cooldownRemaining,
+      cumulative24h: cumulative24h,
+      maxDailyDoseAmount: schedule.maxDailyDoseAmount,
+      nextDoseAmount: doseAmount,
+    );
+  }
+
+  Future<void> logPrnDose(
+    MedicationSchedule schedule, {
+    double? dosage,
+    DateTime? actualTime,
+    String? notes,
+  }) async {
+    final takenAt = actualTime ?? DateTime.now();
+    final intake = MedicationIntake(
+      intakeId:
+          'prn_${schedule.scheduleId}_${takenAt.millisecondsSinceEpoch}',
+      schedule: schedule,
+      scheduledTime: takenAt,
+      actualTime: takenAt,
+      status: IntakeStatus.taken,
+      dosageTaken: dosage ?? schedule.medication.dosage,
+      notes: notes,
+    );
+    await markIntake(
+      intake: intake,
+      status: IntakeStatus.taken,
+      actualTime: takenAt,
+      notes: notes,
+    );
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // FEATURE 5: PREDICTIVE PHARMACY REFILL FORECASTER
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  double dailyBurnRate(Medication medication, {DateTime? now}) {
+    final refNow = now ?? DateTime.now();
+    final medSchedules = _activeSchedules
+        .where((s) => s.medication.medicationId == medication.medicationId)
+        .toList();
+
+    double scheduledDaily = 0.0;
+    for (final s in medSchedules) {
+      if (s.frequency == MedicationFrequency.asNeeded) continue;
+      final dosesPerScheduledDay = s.timesPerDay.length * medication.dosage;
+      switch (s.frequency) {
+        case MedicationFrequency.daily:
+          scheduledDaily += dosesPerScheduledDay;
+          break;
+        case MedicationFrequency.weekly:
+          final daysCount = s.daysOfWeek.isEmpty ? 1 : s.daysOfWeek.length;
+          scheduledDaily += (dosesPerScheduledDay * daysCount) / 7.0;
+          break;
+        case MedicationFrequency.monthly:
+          scheduledDaily += dosesPerScheduledDay / 30.0;
+          break;
+        case MedicationFrequency.custom:
+          scheduledDaily += dosesPerScheduledDay / 7.0;
+          break;
+        case MedicationFrequency.asNeeded:
+          break;
+      }
+    }
+
+    // Trailing 14-day PRN usage rate
+    final windowStart = refNow.subtract(const Duration(days: 14));
+    double prnConsumed14d = 0.0;
+    for (final intake in _rawRecordedIntakes.values) {
+      if (intake.status != IntakeStatus.taken) continue;
+      if (intake.schedule.medication.medicationId != medication.medicationId) {
+        continue;
+      }
+      if (intake.schedule.frequency != MedicationFrequency.asNeeded) continue;
+      final t = intake.actualTime ?? intake.scheduledTime;
+      if (!t.isBefore(windowStart) && !t.isAfter(refNow)) {
+        prnConsumed14d += intake.dosageTaken ?? medication.dosage;
+      }
+    }
+
+    return scheduledDaily + (prnConsumed14d / 14.0);
+  }
+
+  RefillForecast forecastRefill(Medication medication, {DateTime? now}) {
+    final refNow = now ?? DateTime.now();
+    final burn = dailyBurnRate(medication, now: refNow);
+
+    double? daysRemaining;
+    DateTime? runOutDate;
+
+    if (medication.currentSupply != null && burn > 0) {
+      daysRemaining = medication.currentSupply! / burn;
+      runOutDate = refNow.add(
+        Duration(hours: (daysRemaining * 24).round()),
+      );
+    } else if (medication.prescriptionExpiryDate != null) {
+      final diffDays =
+          medication.prescriptionExpiryDate!.difference(refNow).inHours / 24.0;
+      daysRemaining = diffDays < 0 ? 0.0 : diffDays;
+      runOutDate = medication.prescriptionExpiryDate;
+    }
+
+    return RefillForecast(
+      medication: medication,
+      dailyBurnRate: burn,
+      daysOfSupplyRemaining: daysRemaining,
+      estimatedRunOutDate: runOutDate,
+    );
+  }
+
+  double? daysOfSupplyRemaining(Medication medication, {DateTime? now}) =>
+      forecastRefill(medication, now: now).daysOfSupplyRemaining;
+
+  DateTime? estimatedRunOutDate(Medication medication, {DateTime? now}) =>
+      forecastRefill(medication, now: now).estimatedRunOutDate;
+
+  List<RefillForecast> lowStockMedications({
+    int thresholdDays = 5,
+    DateTime? now,
+  }) {
+    final List<RefillForecast> alerts = [];
+    for (final med in _activeMedications) {
+      final forecast = forecastRefill(med, now: now);
+      if (forecast.daysOfSupplyRemaining != null &&
+          forecast.daysOfSupplyRemaining! <= thresholdDays) {
+        alerts.add(forecast);
+      }
+    }
+    alerts.sort((a, b) =>
+        (a.daysOfSupplyRemaining ?? 999).compareTo(b.daysOfSupplyRemaining ?? 999));
+    return alerts;
+  }
+
   @override
   void dispose() {
     _initialLoadingTimeout?.cancel();
     _medicationsSubscription?.cancel();
     _schedulesSubscription?.cancel();
     _userProfileSubscription?.cancel();
+    _symptomLogsSubscription?.cancel();
     for (var sub in _intakesSubscriptions.values) {
       sub.cancel();
     }

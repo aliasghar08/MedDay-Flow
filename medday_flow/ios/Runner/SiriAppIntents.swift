@@ -563,6 +563,55 @@ enum MedDaySpotlightIndexer {
     }
 }
 
+// MARK: - Instant Brain Dump Intent (Action Button / Back Tap)
+
+@available(iOS 16.0, *)
+struct InstantBrainDumpIntent: AppIntent {
+    static var title: LocalizedStringResource = "Instant Brain Dump"
+    static var description = IntentDescription("Quickly capture one or multiple tasks from anywhere via Action Button or Back Tap.")
+    static var openAppWhenRun: Bool = false
+
+    @Parameter(
+        title: "Tasks",
+        requestValueDialog: IntentDialog("What tasks would you like to capture?")
+    )
+    var rawText: String
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .result(dialog: IntentDialog("No tasks provided."))
+        }
+
+        let normalized = trimmed
+            .replacingOccurrences(of: ", and ", with: "\n", options: .caseInsensitive)
+            .replacingOccurrences(of: " and ", with: "\n", options: .caseInsensitive)
+            .replacingOccurrences(of: " then ", with: "\n", options: .caseInsensitive)
+
+        let clauses = normalized
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        let defaults = UserDefaults.standard
+        var pending = defaults.array(forKey: "siri_pending_actions") as? [[String: Any]] ?? []
+        let nowIso = ISO8601DateFormatter().string(from: Date())
+
+        for clause in clauses {
+            pending.append([
+                "actionType": "addTask",
+                "title": clause,
+                "timestamp": nowIso
+            ])
+            _ = AppDelegate.shared?.addTaskViaMethodChannel(title: clause)
+        }
+        defaults.set(pending, forKey: "siri_pending_actions")
+
+        return .result(dialog: IntentDialog("Captured \(clauses.count) task\(clauses.count == 1 ? "" : "s") in MedDay Flow."))
+    }
+}
+
 // MARK: - App Shortcuts Provider (Natural Siri Voice Phrases)
 
 @available(iOS 16.0, *)
@@ -608,6 +657,15 @@ struct MedDayAppShortcuts: AppShortcutsProvider {
                 ],
                 shortTitle: "Open MedDay Flow",
                 systemImageName: "heart.text.square"
+            ),
+            AppShortcut(
+                intent: InstantBrainDumpIntent(),
+                phrases: [
+                    "Capture tasks in \(.applicationName)",
+                    "Brain dump in \(.applicationName)"
+                ],
+                shortTitle: "Capture Tasks",
+                systemImageName: "bolt.fill"
             )
         ]
     }

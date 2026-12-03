@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:medday_flow/utils/medication_model/medication_classes.dart';
+import 'package:medday_flow/widgets/app_elevation.dart';
 
 /// Interactive modal sheet to search, filter, and pick a standardized medication class.
 class SearchableMedicationClassSheet extends StatefulWidget {
@@ -63,16 +64,11 @@ class _SearchableMedicationClassSheetState extends State<SearchableMedicationCla
 
     return Container(
       height: MediaQuery.of(context).size.height * 0.85,
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+      decoration: AppElevation.decoration(
+        context,
+        ElevationTier.floating,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        boxShadow: const [
-          BoxShadow(
-            color: Colors.black26,
-            blurRadius: 16,
-            offset: Offset(0, -4),
-          ),
-        ],
+        isBottomDock: true,
       ),
       child: Column(
         children: [

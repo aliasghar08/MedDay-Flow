@@ -3,6 +3,7 @@ import 'package:medday_flow/utils/medication_model/frequency_and_dosage.dart';
 import 'package:medday_flow/utils/medication_model/medication_intake.dart';
 import 'package:medday_flow/utils/medication_model/medication_model.dart';
 import 'package:medday_flow/utils/medication_model/medication_schedule_model.dart';
+import 'package:medday_flow/utils/medication_model/symptom_log.dart';
 
 /// Single day intake point for trend graphs
 class DailyAdherencePoint {
@@ -438,6 +439,136 @@ class MedicationAnalyticsService {
     _analyticsCache[fingerprint] = result;
     return result;
   }
+
+  /// Correlates [symptomLogs] logged within [window] (default 90 minutes) of
+  /// scheduled/taken medication intakes.
+  static SymptomCorrelationSummary correlateSymptomsWithIntakes({
+    required List<MedicationIntake> intakes,
+    required List<SymptomLog> symptomLogs,
+    Duration window = const Duration(minutes: 90),
+  }) {
+    final List<SymptomCorrelationEntry> entries = [];
+    final Map<String, int> tagCounts = {};
+    final Map<String, Map<String, int>> medTagCounts = {};
+
+    double systolicSum = 0;
+    int systolicCount = 0;
+    double diastolicSum = 0;
+    int diastolicCount = 0;
+    double glucoseSum = 0;
+    int glucoseCount = 0;
+    double weightSum = 0;
+    int weightCount = 0;
+
+    for (final log in symptomLogs) {
+      if (log.systolicBp != null) {
+        systolicSum += log.systolicBp!;
+        systolicCount++;
+      }
+      if (log.diastolicBp != null) {
+        diastolicSum += log.diastolicBp!;
+        diastolicCount++;
+      }
+      if (log.bloodGlucose != null) {
+        glucoseSum += log.bloodGlucose!;
+        glucoseCount++;
+      }
+      if (log.weight != null) {
+        weightSum += log.weight!;
+        weightCount++;
+      }
+
+      MedicationIntake? matchedIntake;
+      Duration? bestDelta;
+
+      for (final intake in intakes) {
+        if (log.medicationId != null &&
+            log.medicationId!.isNotEmpty &&
+            log.medicationId != intake.schedule.medication.medicationId) {
+          continue;
+        }
+        final refTime = intake.actualTime ?? intake.scheduledTime;
+        final diff = log.timestamp.difference(refTime);
+        if (diff >= const Duration(minutes: -5) && diff <= window) {
+          if (bestDelta == null || diff.abs() < bestDelta.abs()) {
+            bestDelta = diff;
+            matchedIntake = intake;
+          }
+        }
+      }
+
+      if (matchedIntake != null && bestDelta != null) {
+        final medName = matchedIntake.schedule.medication.name;
+        entries.add(
+          SymptomCorrelationEntry(
+            medicationId: matchedIntake.schedule.medication.medicationId,
+            medicationName: medName,
+            symptomLog: log,
+            minutesAfterIntake: bestDelta.inMinutes,
+          ),
+        );
+        for (final tag in log.symptomTags) {
+          tagCounts[tag] = (tagCounts[tag] ?? 0) + 1;
+          medTagCounts.putIfAbsent(medName, () => {});
+          medTagCounts[medName]![tag] = (medTagCounts[medName]![tag] ?? 0) + 1;
+        }
+      }
+    }
+
+    return SymptomCorrelationSummary(
+      totalLogs: symptomLogs.length,
+      correlatedCount: entries.length,
+      entries: entries,
+      tagCounts: tagCounts,
+      medicationTagCounts: medTagCounts,
+      averageSystolicBp: systolicCount > 0 ? systolicSum / systolicCount : null,
+      averageDiastolicBp:
+          diastolicCount > 0 ? diastolicSum / diastolicCount : null,
+      averageBloodGlucose:
+          glucoseCount > 0 ? glucoseSum / glucoseCount : null,
+      averageWeight: weightCount > 0 ? weightSum / weightCount : null,
+    );
+  }
+}
+
+/// A single symptom/vitals log correlated within the post-dose window of an intake.
+class SymptomCorrelationEntry {
+  final String medicationId;
+  final String medicationName;
+  final SymptomLog symptomLog;
+  final int minutesAfterIntake;
+
+  const SymptomCorrelationEntry({
+    required this.medicationId,
+    required this.medicationName,
+    required this.symptomLog,
+    required this.minutesAfterIntake,
+  });
+}
+
+/// Aggregated post-dose symptom and vitals correlation summary.
+class SymptomCorrelationSummary {
+  final int totalLogs;
+  final int correlatedCount;
+  final List<SymptomCorrelationEntry> entries;
+  final Map<String, int> tagCounts;
+  final Map<String, Map<String, int>> medicationTagCounts;
+  final double? averageSystolicBp;
+  final double? averageDiastolicBp;
+  final double? averageBloodGlucose;
+  final double? averageWeight;
+
+  const SymptomCorrelationSummary({
+    required this.totalLogs,
+    required this.correlatedCount,
+    required this.entries,
+    required this.tagCounts,
+    required this.medicationTagCounts,
+    this.averageSystolicBp,
+    this.averageDiastolicBp,
+    this.averageBloodGlucose,
+    this.averageWeight,
+  });
 }
 
 /// Serializable payload container for computing medication analytics across isolate boundaries.

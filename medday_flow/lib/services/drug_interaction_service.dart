@@ -1,6 +1,8 @@
 import 'dart:isolate';
 import 'package:medday_flow/models/drug_interaction_model.dart';
 import 'package:medday_flow/services/medication_ml_classifier_service.dart';
+import 'package:medday_flow/utils/medication_model/frequency_and_dosage.dart';
+import 'package:medday_flow/utils/medication_model/medication_intake.dart';
 import 'package:medday_flow/utils/medication_model/medication_model.dart';
 
 /// Fast, offline clinical drug interaction, duplicate therapy, and food/timing engine.
@@ -650,6 +652,47 @@ class DrugInteractionService {
       activeMedications: List.unmodifiable(activeMedications),
     );
     return await Isolate.run(() => evaluateRegimenInWorker(payload));
+  }
+
+  /// Sums the total active-ingredient dosage consumed over the rolling 24-hour
+  /// window ending at [referenceTime] across all taken [intakes] that share
+  /// any normalized molecule with [candidate].
+  static double calculateCumulativeMolecule24h({
+    required Medication candidate,
+    required List<MedicationIntake> intakes,
+    DateTime? referenceTime,
+  }) {
+    final now = referenceTime ?? DateTime.now();
+    final windowStart = now.subtract(const Duration(hours: 24));
+
+    final candidateText = '${candidate.name} ${candidate.formula ?? ''}'.trim();
+    final targetMolecules = extractActiveMolecules(candidateText)
+        .map(_canonicalMolecule)
+        .toSet();
+    final normalizedName = _canonicalMolecule(candidate.name.trim());
+
+    double total = 0.0;
+    for (final intake in intakes) {
+      if (intake.status != IntakeStatus.taken) continue;
+      final takenAt = intake.actualTime ?? intake.scheduledTime;
+      if (takenAt.isBefore(windowStart) || takenAt.isAfter(now)) continue;
+
+      final med = intake.schedule.medication;
+      final medText = '${med.name} ${med.formula ?? ''}'.trim();
+      final medMolecules =
+          extractActiveMolecules(medText).map(_canonicalMolecule).toSet();
+
+      final sharesMolecule = targetMolecules.isNotEmpty &&
+          medMolecules.intersection(targetMolecules).isNotEmpty;
+      final sameId = med.medicationId == candidate.medicationId;
+      final sameName = _canonicalMolecule(med.name.trim()) == normalizedName &&
+          normalizedName.isNotEmpty;
+
+      if (sharesMolecule || sameId || sameName) {
+        total += intake.dosageTaken ?? med.dosage;
+      }
+    }
+    return total;
   }
 }
 

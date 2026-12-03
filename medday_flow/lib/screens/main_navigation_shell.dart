@@ -4,7 +4,9 @@ import 'package:medday_flow/screens/home.dart';
 import 'package:medday_flow/screens/medication_list_page.dart';
 import 'package:medday_flow/screens/settings.dart';
 import 'package:medday_flow/screens/unified_insights_view.dart';
+import 'package:medday_flow/services/neural_localization_service.dart';
 import 'package:medday_flow/widgets/ad_banner_widget.dart';
+import 'package:medday_flow/widgets/app_elevation.dart';
 import 'package:medday_flow/widgets/premium_animations.dart';
 
 /// Persistent 4-Tab Navigation Shell for MedDay Flow.
@@ -129,9 +131,9 @@ class _MainNavigationShellState extends State<MainNavigationShell>
   }
 
   Widget _buildCustomBottomNavBar(ThemeData theme, bool isDark) {
-    final navBgColor = isDark ? const Color(0xFF16181D) : Colors.white;
+    final navBgColor = AppElevation.surfaceColor(context, ElevationTier.floating);
     final topBorderColor = isDark
-        ? Colors.white.withValues(alpha: 0.08)
+        ? Colors.white.withValues(alpha: 0.09)
         : const Color(0xFFE5E7EB);
 
     return Container(
@@ -140,13 +142,11 @@ class _MainNavigationShellState extends State<MainNavigationShell>
         border: Border(
           top: BorderSide(color: topBorderColor, width: 1.0),
         ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.04),
-            blurRadius: 8,
-            offset: const Offset(0, -2),
-          ),
-        ],
+        boxShadow: AppElevation.shadows(
+          context,
+          ElevationTier.floating,
+          isBottomDock: true,
+        ),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       child: Row(
@@ -154,7 +154,7 @@ class _MainNavigationShellState extends State<MainNavigationShell>
         children: [
           _buildNavItem(
             index: 0,
-            label: 'Home',
+            label: context.tr('Home'),
             outlinedIcon: Icons.home_outlined,
             filledIcon: Icons.home_rounded,
             theme: theme,
@@ -162,7 +162,7 @@ class _MainNavigationShellState extends State<MainNavigationShell>
           ),
           _buildNavItem(
             index: 1,
-            label: 'Medications',
+            label: context.tr('Medications'),
             outlinedIcon: Icons.medication_outlined,
             filledIcon: Icons.medication_rounded,
             theme: theme,
@@ -170,7 +170,7 @@ class _MainNavigationShellState extends State<MainNavigationShell>
           ),
           _buildNavItem(
             index: 2,
-            label: 'Insights',
+            label: context.tr('Insights'),
             outlinedIcon: Icons.insights_outlined,
             filledIcon: Icons.insights_rounded,
             theme: theme,
@@ -178,7 +178,7 @@ class _MainNavigationShellState extends State<MainNavigationShell>
           ),
           _buildNavItem(
             index: 3,
-            label: 'Settings',
+            label: context.tr('Settings'),
             outlinedIcon: Icons.settings_outlined,
             filledIcon: Icons.settings_rounded,
             theme: theme,

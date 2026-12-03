@@ -6,22 +6,31 @@ import 'package:medday_flow/providers/auth_provider.dart' as app_auth;
 import 'package:medday_flow/providers/medication_provider.dart';
 import 'package:medday_flow/providers/task_provider.dart';
 import 'package:medday_flow/providers/sync_provider.dart';
+import 'package:medday_flow/providers/vitals_provider.dart';
 import 'package:medday_flow/screens/add_medication_page.dart';
 import 'package:medday_flow/screens/add_item_page.dart';
+import 'package:medday_flow/screens/vitals_health_page.dart';
 import 'package:medday_flow/screens/medication_detail_page.dart';
 import 'package:medday_flow/screens/medication_list_page.dart';
 import 'package:medday_flow/screens/main_navigation_shell.dart';
+import 'package:medday_flow/services/on_device_ml_service.dart';
+import 'package:medday_flow/services/personalization_service.dart';
 import 'package:medday_flow/utils/alarm_helper.dart';
 import 'package:medday_flow/utils/catalog.dart';
 import 'package:medday_flow/utils/drawer.dart';
 import 'package:medday_flow/utils/item.dart';
 import 'package:medday_flow/utils/medication_model/frequency_and_dosage.dart';
 import 'package:medday_flow/utils/medication_model/medication_intake.dart';
+import 'package:medday_flow/utils/task_nlp_parser.dart';
+import 'package:medday_flow/utils/task_templates.dart';
 import 'package:medday_flow/widgets/ad_banner_widget.dart';
+import 'package:medday_flow/widgets/app_elevation.dart';
+import 'package:medday_flow/widgets/brain_dump_sheet.dart';
 import 'package:medday_flow/widgets/native_ad_card_widget.dart';
 import 'package:medday_flow/widgets/habit_stack_prompt_banner.dart';
 import 'package:medday_flow/widgets/medication_pill_graphic.dart';
 import 'package:medday_flow/widgets/premium_animations.dart';
+import 'package:medday_flow/widgets/prn_and_refill_cards.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:medday_flow/services/custom_state_management.dart';
@@ -42,6 +51,17 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
   final TextEditingController _quickTaskController = TextEditingController();
   final FocusNode _quickTaskFocusNode = FocusNode();
   String _selectedQuickSchedule = 'today'; // 'today', 'tomorrow', 'plus3', 'custom', 'daily'
+  TaskNlpParseResult? _liveNlpResult;
+  TaskNlpMlPrediction? _liveAiPrediction;
+  Timer? _mlDebounceTimer;
+  int _nlpRequestSeq = 0;
+  final Set<String> _dismissedNlpTokens = {};
+  bool _isDayFlowView = false;
+  bool _anytimeExpanded = true;
+  bool _waitingExpanded = false;
+  bool _rolloverBannerDismissed = false;
+  bool _isSelectionMode = false;
+  final Set<String> _selectedTaskIds = {};
   DateTime? _customQuickDate;
   late TabController _tabController;
   Timer? _debounceTimer;
@@ -99,6 +119,7 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
   @override
   void dispose() {
     _debounceTimer?.cancel();
+    _mlDebounceTimer?.cancel();
     _searchController.removeListener(_onSearchChanged);
     _searchController.dispose();
     _quickTaskController.dispose();
@@ -305,13 +326,10 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
+      decoration: AppElevation.decoration(
+        context,
+        ElevationTier.card,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: isDark ? Colors.white10 : const Color(0xFFE2E8F0),
-          width: 1,
-        ),
       ),
       child: Row(
         children: [
@@ -324,15 +342,11 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
                 decoration: BoxDecoration(
                   color: isDark ? const Color(0xFF2563EB) : Colors.white,
                   borderRadius: BorderRadius.circular(10),
-                  boxShadow: isDark
-                      ? []
-                      : [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.08),
-                            blurRadius: 4,
-                            offset: const Offset(0, 2),
-                          ),
-                        ],
+                  boxShadow: AppElevation.shadows(
+                    context,
+                    ElevationTier.hero,
+                    accentColor: const Color(0xFF2563EB),
+                  ),
                 ),
                 alignment: Alignment.center,
                 child: Row(
@@ -463,13 +477,41 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
     final rawText = _quickTaskController.text.trim();
     if (rawText.isEmpty) return;
 
-    final parsed = _parseQuickTaskInput(rawText);
+    final nlp = TaskNlpParser.parse(rawText);
+    final fallback = _parseQuickTaskInput(rawText);
     HapticFeedback.lightImpact();
 
+    final useDate = !_dismissedNlpTokens.contains('date') && nlp.date != null
+        ? nlp.date!
+        : fallback.date;
+    final useTimeMins = !_dismissedNlpTokens.contains('time')
+        ? nlp.scheduledTimeMinutes
+        : null;
+    final usePriority = !_dismissedNlpTokens.contains('priority')
+        ? (nlp.priority ?? _liveAiPrediction?.priority)
+        : null;
+    final useDuration = !_dismissedNlpTokens.contains('duration')
+        ? (nlp.estimatedMinutes ?? _liveAiPrediction?.estimatedMinutes)
+        : null;
+    final useTag = !_dismissedNlpTokens.contains('tag')
+        ? (nlp.categoryTag ?? _liveAiPrediction?.categoryTag.toLowerCase())
+        : null;
+    final useRecurrenceType = !_dismissedNlpTokens.contains('recurrence')
+        ? (nlp.recurrenceType ?? fallback.taskType)
+        : fallback.taskType;
+    final useWeeklyTarget = !_dismissedNlpTokens.contains('recurrence')
+        ? nlp.weeklyTargetCount
+        : null;
+
     await taskProvider.addTask(
-      title: parsed.title,
-      date: parsed.date,
-      taskType: parsed.taskType,
+      title: nlp.cleanTitle,
+      date: useDate,
+      taskType: useRecurrenceType,
+      estimatedMinutes: useDuration,
+      scheduledTimeMinutes: useTimeMins,
+      priority: usePriority,
+      categoryTag: useTag,
+      weeklyTargetCount: useWeeklyTarget,
     );
 
     _quickTaskController.clear();
@@ -477,20 +519,78 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
     setState(() {
       _selectedQuickSchedule = 'today';
       _customQuickDate = null;
+      _liveNlpResult = null;
+      _liveAiPrediction = null;
+      _dismissedNlpTokens.clear();
     });
 
     if (mounted) {
-      final dateLabel = parsed.taskType == 'dailyTask'
+      final dateLabel = useRecurrenceType == 'DailyTask' || useRecurrenceType == 'dailyTask'
           ? 'as a daily habit'
-          : 'for ${DateFormat('EEE, MMM d').format(parsed.date)}';
+          : 'for ${DateFormat('EEE, MMM d').format(useDate)}';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Task "${parsed.title}" scheduled $dateLabel'),
+          content: Text('Task "${nlp.cleanTitle}" scheduled $dateLabel'),
           behavior: SnackBarBehavior.floating,
           duration: const Duration(seconds: 3),
         ),
       );
     }
+  }
+
+  Future<void> _openTemplatesSheet(TaskProvider taskProvider) async {
+    final templates = await TaskTemplateStore.loadAllTemplates();
+    if (!mounted) return;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetCtx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Checklist Templates',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 10),
+                ...templates.map((tpl) {
+                  return ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.playlist_add_check_rounded, color: Color(0xFF2563EB)),
+                    title: Text(tpl.title, style: const TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: Text(
+                      '${tpl.steps.length} steps${tpl.estimatedMinutes != null ? ' • ${tpl.estimatedMinutes}m' : ''}${tpl.categoryTag != null ? ' • #${tpl.categoryTag}' : ''}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    trailing: const Icon(Icons.add_circle_outline_rounded, color: Color(0xFF2563EB)),
+                    onTap: () async {
+                      Navigator.pop(sheetCtx);
+                      await taskProvider.addTask(
+                        title: tpl.title,
+                        date: DateTime.now(),
+                        estimatedMinutes: tpl.estimatedMinutes,
+                        categoryTag: tpl.categoryTag,
+                        isSequential: tpl.isSequential,
+                        subtasks: tpl.buildSubtasks(),
+                      );
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Added "${tpl.title}" from template.')),
+                      );
+                    },
+                  );
+                }),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   // Persistent Inline Quick-Add Bar
@@ -499,23 +599,16 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
         ? DateFormat('MMM d').format(_customQuickDate!)
         : 'Pick Date';
 
-    return Container(
+    final isFocused = _quickTaskFocusNode.hasFocus;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 160),
       margin: const EdgeInsets.fromLTRB(16, 2, 16, 6),
       padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E293B) : Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: isDark ? Colors.white12 : const Color(0xFFE2E8F0),
-          width: 1,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.04),
-            blurRadius: 10,
-            offset: const Offset(0, 3),
-          ),
-        ],
+      decoration: AppElevation.decoration(
+        context,
+        isFocused ? ElevationTier.hero : ElevationTier.card,
+        borderRadius: BorderRadius.circular(18),
+        accentColor: isFocused ? const Color(0xFF2563EB) : null,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -541,9 +634,41 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
                   controller: _quickTaskController,
                   focusNode: _quickTaskFocusNode,
                   textInputAction: TextInputAction.done,
+                  onChanged: (val) {
+                    _mlDebounceTimer?.cancel();
+                    final reqSeq = ++_nlpRequestSeq;
+                    if (val.trim().isEmpty) {
+                      setState(() {
+                        _liveNlpResult = null;
+                        _liveAiPrediction = null;
+                        _dismissedNlpTokens.clear();
+                      });
+                      return;
+                    }
+                    final parsed = TaskNlpParser.parse(val);
+                    setState(() {
+                      _liveNlpResult = parsed;
+                    });
+                    if (parsed.categoryTag == null ||
+                        parsed.priority == null ||
+                        parsed.estimatedMinutes == null) {
+                      _mlDebounceTimer = Timer(
+                        const Duration(milliseconds: 200),
+                        () async {
+                          final ai = await OnDeviceMlService.predictTaskNlp(
+                            parsed.cleanTitle,
+                          );
+                          if (!mounted || reqSeq != _nlpRequestSeq) return;
+                          setState(() => _liveAiPrediction = ai);
+                        },
+                      );
+                    } else {
+                      setState(() => _liveAiPrediction = null);
+                    }
+                  },
                   onSubmitted: (_) => _submitQuickTask(taskProvider),
                   decoration: const InputDecoration(
-                    hintText: "Quick add a task (e.g. Call clinic tomorrow)...",
+                    hintText: "Quick add (e.g. Slides tomorrow 3pm !high 45m #work)...",
                     hintStyle: TextStyle(fontSize: 13, color: Colors.grey),
                     border: InputBorder.none,
                     isDense: true,
@@ -552,6 +677,24 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
                   style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
                 ),
               ),
+              IconButton(
+                icon: const Icon(Icons.psychology_alt_rounded, size: 20, color: Color(0xFF2563EB)),
+                tooltip: 'Brain Dump',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                onPressed: () => BrainDumpSheet.show(
+                  context,
+                  taskProvider: taskProvider,
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.playlist_add_check_rounded, size: 20, color: Color(0xFF64748B)),
+                tooltip: 'Templates',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                onPressed: () => _openTemplatesSheet(taskProvider),
+              ),
+              const SizedBox(width: 4),
               TactilePressScale(
                 onTap: () => _submitQuickTask(taskProvider),
                 child: Container(
@@ -572,6 +715,14 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
               ),
             ],
           ),
+          if ((_liveNlpResult != null && _liveNlpResult!.hasAnyMetadata) ||
+              _liveAiPrediction != null) ...[
+            const SizedBox(height: 6),
+            _buildLiveNlpChips(
+              _liveNlpResult ?? TaskNlpParser.parse(_quickTaskController.text),
+              isDark,
+            ),
+          ],
           const SizedBox(height: 8),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
@@ -733,13 +884,11 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
               : [const Color(0xFF2563EB), const Color(0xFF1D4ED8)],
         ),
         borderRadius: BorderRadius.circular(20),
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFF2563EB).withValues(alpha: 0.25),
-            blurRadius: 16,
-            offset: const Offset(0, 6),
-          ),
-        ],
+        boxShadow: AppElevation.shadows(
+          context,
+          ElevationTier.hero,
+          accentColor: const Color(0xFF2563EB),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -899,17 +1048,11 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
             ? Container(
                 key: const ValueKey('all_caught_up_card'),
                 padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-                decoration: BoxDecoration(
-                  color: cardBgColor,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: borderColor, width: 1.0),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.04),
-                      blurRadius: 10,
-                      offset: const Offset(0, 3),
-                    ),
-                  ],
+                decoration: AppElevation.decoration(
+                  context,
+                  ElevationTier.hero,
+                  borderRadius: BorderRadius.circular(20),
+                  accentColor: const Color(0xFF10B981),
                 ),
                 child: Row(
                   children: [
@@ -964,7 +1107,7 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
     DateTime now,
     MedicationProvider medProvider,
   ) {
-    final med = intake.schedule.medication;
+    final med = medProvider.resolveMedicationForIntake(intake);
     final medColor = _parseColor(med.color);
     final secondaryColor = med.secondaryColor != null ? _parseColor(med.secondaryColor!) : null;
 
@@ -1582,6 +1725,942 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
     );
   }
 
+  Widget _buildLiveNlpChips(TaskNlpParseResult nlp, bool isDark) {
+    final chips = <({String key, String label, Color color})>[
+      if (nlp.dateLabel != null && !_dismissedNlpTokens.contains('date'))
+        (key: 'date', label: nlp.dateLabel!, color: const Color(0xFF2563EB)),
+      if (nlp.timeLabel != null && !_dismissedNlpTokens.contains('time'))
+        (key: 'time', label: nlp.timeLabel!, color: const Color(0xFF0284C7)),
+      if (nlp.priority != null && !_dismissedNlpTokens.contains('priority'))
+        (
+          key: 'priority',
+          label: nlp.priority!.toUpperCase(),
+          color: const Color(0xFFDC2626),
+        )
+      else if (_liveAiPrediction != null &&
+          !_dismissedNlpTokens.contains('priority'))
+        (
+          key: 'priority',
+          label: '✨ AI ${_liveAiPrediction!.priority.toUpperCase()}',
+          color: const Color(0xFFDC2626),
+        ),
+      if (nlp.durationLabel != null && !_dismissedNlpTokens.contains('duration'))
+        (key: 'duration', label: nlp.durationLabel!, color: const Color(0xFF059669))
+      else if (_liveAiPrediction != null &&
+          !_dismissedNlpTokens.contains('duration'))
+        (
+          key: 'duration',
+          label: '✨ ~${_liveAiPrediction!.estimatedMinutes}m',
+          color: const Color(0xFF059669),
+        ),
+      if (nlp.categoryTag != null && !_dismissedNlpTokens.contains('tag'))
+        (key: 'tag', label: '#${nlp.categoryTag}', color: const Color(0xFF6366F1))
+      else if (_liveAiPrediction != null &&
+          !_dismissedNlpTokens.contains('tag'))
+        (
+          key: 'tag',
+          label: '✨ #${_liveAiPrediction!.categoryTag}',
+          color: const Color(0xFF6366F1),
+        ),
+      if (nlp.recurrenceLabel != null &&
+          !_dismissedNlpTokens.contains('recurrence'))
+        (key: 'recurrence', label: nlp.recurrenceLabel!, color: const Color(0xFF8B5CF6)),
+    ];
+    if (chips.isEmpty) return const SizedBox.shrink();
+
+    return Wrap(
+      spacing: 6,
+      runSpacing: 4,
+      children: chips.map((c) {
+        return InputChip(
+          label: Text(
+            c.label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: c.color,
+            ),
+          ),
+          deleteIcon: Icon(Icons.close_rounded, size: 13, color: c.color),
+          onDeleted: () => setState(() => _dismissedNlpTokens.add(c.key)),
+          backgroundColor: c.color.withValues(alpha: 0.12),
+          side: BorderSide(color: c.color.withValues(alpha: 0.3)),
+          visualDensity: VisualDensity.compact,
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+        );
+      }).toList(),
+    );
+  }
+
+  Widget _buildMorningRolloverBanner(TaskProvider taskProvider, bool isDark) {
+    if (_rolloverBannerDismissed) return const SizedBox.shrink();
+    final unfinished = taskProvider.unfinishedYesterdayTasks();
+    if (unfinished.isEmpty) return const SizedBox.shrink();
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1E293B) : const Color(0xFFFFFBEB),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: const Color(0xFFF59E0B).withValues(alpha: 0.4),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.wb_twilight_rounded, size: 18, color: Color(0xFFD97706)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  "Yesterday's Unfinished (${unfinished.length})",
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: isDark ? Colors.white : const Color(0xFF0F172A),
+                  ),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close_rounded, size: 16),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                onPressed: () => setState(() => _rolloverBannerDismissed = true),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              ActionChip(
+                label: const Text('Move All to Today', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                onPressed: () => taskProvider.rolloverTasksToDate(unfinished, DateTime.now()),
+              ),
+              ActionChip(
+                label: const Text('Push to Tomorrow', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                onPressed: () => taskProvider.rolloverTasksToDate(
+                  unfinished,
+                  DateTime.now().add(const Duration(days: 1)),
+                ),
+              ),
+              ActionChip(
+                label: const Text('Archive', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                onPressed: () => taskProvider.archiveRolloverTasks(unfinished),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDayFlowToggleAndFocusLoad(TaskProvider taskProvider, bool isDark) {
+    final plannedMins = taskProvider.plannedFocusMinutesToday();
+    final hours = plannedMins ~/ 60;
+    final mins = plannedMins % 60;
+    final loadText = hours > 0 ? '${hours}h ${mins}m planned' : '${mins}m planned';
+    final isOverloaded = plannedMins > 480;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(2),
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _buildViewModeBtn('List', !_isDayFlowView, isDark, () {
+                  setState(() => _isDayFlowView = false);
+                }),
+                _buildViewModeBtn('Day Flow', _isDayFlowView, isDark, () {
+                  setState(() => _isDayFlowView = true);
+                }),
+              ],
+            ),
+          ),
+          const Spacer(),
+          if (_isDayFlowView) ...[
+            GestureDetector(
+              onTap: () => _openAutoPlanSheet(taskProvider),
+              child: Container(
+                margin: const EdgeInsets.only(right: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF10B981).withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.auto_awesome_rounded, size: 13, color: Color(0xFF059669)),
+                    SizedBox(width: 4),
+                    Text(
+                      'Auto-Plan',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF059669),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: (isOverloaded
+                      ? const Color(0xFFF59E0B)
+                      : const Color(0xFF2563EB))
+                  .withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.timelapse_rounded,
+                  size: 13,
+                  color: isOverloaded
+                      ? const Color(0xFFD97706)
+                      : const Color(0xFF2563EB),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  loadText,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: isOverloaded
+                        ? const Color(0xFFD97706)
+                        : const Color(0xFF2563EB),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildViewModeBtn(
+    String label,
+    bool active,
+    bool isDark,
+    VoidCallback onTap,
+  ) {
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: active
+              ? (isDark ? const Color(0xFF2563EB) : Colors.white)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+            color: active
+                ? (isDark ? Colors.white : const Color(0xFF0F172A))
+                : (isDark ? Colors.grey.shade400 : Colors.grey.shade600),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDayFlowTimelineList(
+    TaskProvider taskProvider,
+    List<Task> filtered,
+  ) {
+    final buckets = taskProvider.groupTodayTasksByDayFlow(
+      sourceTasks: filtered,
+    );
+    const defaultMinutesByBucket = {
+      'Morning': 9 * 60,
+      'Afternoon': 13 * 60 + 30,
+      'Evening': 18 * 60 + 30,
+      'Night': 21 * 60 + 30,
+    };
+    final orderedKeys = ['Morning', 'Afternoon', 'Evening', 'Night'];
+    final hasAny = buckets.values.any((l) => l.isNotEmpty);
+    if (!hasAny) {
+      return _buildEmptyState(TaskFilter.all, false);
+    }
+
+    Widget buildDraggableTask(Task t) {
+      final card = ItemWidget(
+        key: ValueKey('dayflow_${t.docId ?? t.title}'),
+        item: t,
+        isSelectionMode: _isSelectionMode,
+        isSelected: t.docId != null && _selectedTaskIds.contains(t.docId),
+        onToggleSelect: () => _toggleTaskSelection(t.docId),
+        onLongPressSelect: () => _enterSelectionMode(t.docId),
+      );
+      return LongPressDraggable<Task>(
+        data: t,
+        feedback: Material(
+          color: Colors.transparent,
+          child: SizedBox(
+            width: MediaQuery.of(context).size.width * 0.85,
+            child: Opacity(opacity: 0.9, child: card),
+          ),
+        ),
+        childWhenDragging: Opacity(opacity: 0.4, child: card),
+        child: card,
+      );
+    }
+
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 96, top: 4),
+      children: [
+        for (final key in orderedKeys)
+          DragTarget<Task>(
+            onAcceptWithDetails: (details) async {
+              final dropped = details.data;
+              if (dropped.docId == null) return;
+              HapticFeedback.mediumImpact();
+              await taskProvider.updateTaskFields(
+                dropped.docId!,
+                scheduledTimeMinutes: defaultMinutesByBucket[key],
+              );
+            },
+            builder: (ctx, candidateData, rejectedData) {
+              final isHovered = candidateData.isNotEmpty;
+              final list = buckets[key]!;
+              if (list.isEmpty && !isHovered) {
+                return const SizedBox.shrink();
+              }
+              return Container(
+                margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: isHovered
+                      ? const Color(0xFF2563EB).withValues(alpha: 0.08)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+                      child: Text(
+                        '$key (${list.length})',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF2563EB),
+                        ),
+                      ),
+                    ),
+                    ...list.map(buildDraggableTask),
+                  ],
+                ),
+              );
+            },
+          ),
+        if (buckets['Anytime']!.isNotEmpty) ...[
+          InkWell(
+            onTap: () => setState(() => _anytimeExpanded = !_anytimeExpanded),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 12, 18, 6),
+              child: Row(
+                children: [
+                  Text(
+                    'Anytime Today (${buckets['Anytime']!.length})',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF64748B),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    _anytimeExpanded
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    size: 18,
+                    color: const Color(0xFF64748B),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_anytimeExpanded)
+            ...buckets['Anytime']!.map(buildDraggableTask),
+        ],
+      ],
+    );
+  }
+
+  Future<void> _openAutoPlanSheet(TaskProvider taskProvider) async {
+    final buckets = taskProvider.groupTodayTasksByDayFlow();
+    final todayTasks = buckets.values.expand((e) => e).toList();
+    final analysis = await analyzeTaskPatternsInIsolate(taskProvider.tasks);
+    if (!mounted) return;
+    final plan = await PersonalizationService.autoScheduleDayWithMl(
+      todayTasks: todayTasks,
+      preferredPeakHours: [analysis.peakCompletionHour],
+    );
+    if (!mounted) return;
+
+    if (plan.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No untimed tasks available to auto-plan today.')),
+      );
+      return;
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (sheetCtx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Auto-Plan Preview',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 8),
+              ...plan.map((item) {
+                final h = item.scheduledTimeMinutes ~/ 60;
+                final m = (item.scheduledTimeMinutes % 60).toString().padLeft(2, '0');
+                final period = h >= 12 ? 'PM' : 'AM';
+                final h12 = h > 12 ? h - 12 : (h == 0 ? 12 : h);
+                return ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.schedule_rounded, color: Color(0xFF2563EB)),
+                  title: Text(item.task.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  trailing: Text(
+                    '$h12:$m $period',
+                    style: const TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF2563EB)),
+                  ),
+                );
+              }),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: () async {
+                    Navigator.pop(sheetCtx);
+                    await taskProvider.applyAutoSchedulePlan(plan);
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Auto-scheduled ${plan.length} tasks for today.')),
+                    );
+                  },
+                  child: const Text('Apply Schedule'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSevenDayWorkloadStrip(TaskProvider taskProvider, bool isDark) {
+    final days = taskProvider.sevenDayWorkload();
+    final selected = taskProvider.selectedWorkloadDate;
+
+    return SizedBox(
+      height: 66,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+        itemCount: days.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (ctx, i) {
+          final d = days[i];
+          final isSelected = selected != null &&
+              selected.year == d.date.year &&
+              selected.month == d.date.month &&
+              selected.day == d.date.day;
+          final label = i == 0 ? 'Today' : DateFormat('EEE').format(d.date);
+          final fillRatio = (d.plannedMinutes / 480.0).clamp(0.0, 1.0);
+
+          return DragTarget<Task>(
+            onAcceptWithDetails: (details) async {
+              final dropped = details.data;
+              if (dropped.docId == null) return;
+              HapticFeedback.mediumImpact();
+              await taskProvider.updateTaskFields(dropped.docId!, date: d.date);
+            },
+            builder: (ctx, candidates, _) {
+              final hovered = candidates.isNotEmpty;
+              return GestureDetector(
+                onTap: () => taskProvider.setSelectedWorkloadDate(d.date),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  width: 58,
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: hovered || isSelected
+                        ? const Color(0xFF2563EB).withValues(alpha: 0.14)
+                        : (isDark ? const Color(0xFF1E293B) : Colors.white),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: hovered || isSelected
+                          ? const Color(0xFF2563EB)
+                          : (isDark ? Colors.white12 : const Color(0xFFE2E8F0)),
+                    ),
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: isSelected
+                              ? const Color(0xFF2563EB)
+                              : (isDark ? Colors.white70 : const Color(0xFF334155)),
+                        ),
+                      ),
+                      Text(
+                        '${d.taskCount}t',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          color: isDark ? Colors.white : const Color(0xFF0F172A),
+                        ),
+                      ),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: LinearProgressIndicator(
+                          value: fillRatio,
+                          minHeight: 4,
+                          backgroundColor: isDark ? Colors.white12 : const Color(0xFFE2E8F0),
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            d.plannedMinutes > 480
+                                ? const Color(0xFFF59E0B)
+                                : const Color(0xFF2563EB),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildSmartFilterChips(TaskProvider taskProvider, bool isDark) {
+    final tags = taskProvider.availableCategoryTags;
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+      child: Row(
+        children: [
+          FilterChip(
+            label: const Text('Quick Wins ≤15m', style: TextStyle(fontSize: 11)),
+            selected: taskProvider.quickWinsOnly,
+            onSelected: (_) => taskProvider.toggleQuickWinsOnly(),
+            visualDensity: VisualDensity.compact,
+          ),
+          const SizedBox(width: 6),
+          FilterChip(
+            label: const Text('High Priority', style: TextStyle(fontSize: 11)),
+            selected: taskProvider.highPriorityOnly,
+            onSelected: (_) => taskProvider.toggleHighPriorityOnly(),
+            visualDensity: VisualDensity.compact,
+          ),
+          for (final tag in tags) ...[
+            const SizedBox(width: 6),
+            FilterChip(
+              label: Text('#$tag', style: const TextStyle(fontSize: 11)),
+              selected: taskProvider.activeTagFilter == tag,
+              onSelected: (_) => taskProvider.setTagFilter(tag),
+              visualDensity: VisualDensity.compact,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  void _enterSelectionMode(String? docId) {
+    if (docId == null) return;
+    HapticFeedback.mediumImpact();
+    setState(() {
+      _isSelectionMode = true;
+      _selectedTaskIds.add(docId);
+    });
+  }
+
+  void _toggleTaskSelection(String? docId) {
+    if (docId == null) return;
+    setState(() {
+      if (_selectedTaskIds.contains(docId)) {
+        _selectedTaskIds.remove(docId);
+        if (_selectedTaskIds.isEmpty) {
+          _isSelectionMode = false;
+        }
+      } else {
+        _selectedTaskIds.add(docId);
+      }
+    });
+  }
+
+  Widget _buildBatchSelectionBar(TaskProvider taskProvider, bool isDark) {
+    final ids = _selectedTaskIds.toList();
+    return SafeArea(
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: isDark ? const Color(0xFF1E293B) : const Color(0xFF0F172A),
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              Text(
+                '${ids.length} selected',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(width: 8),
+              TextButton(
+                onPressed: () async {
+                  final picked = await showDatePicker(
+                    context: context,
+                    initialDate: DateTime.now(),
+                    firstDate: DateTime.now().subtract(const Duration(days: 1)),
+                    lastDate: DateTime.now().add(const Duration(days: 365)),
+                  );
+                  if (!mounted || picked == null) return;
+                  await taskProvider.batchMoveDate(ids, picked);
+                  if (!mounted) return;
+                  setState(() {
+                    _isSelectionMode = false;
+                    _selectedTaskIds.clear();
+                  });
+                },
+                child: const Text('Move Date', style: TextStyle(color: Colors.lightBlueAccent, fontSize: 12)),
+              ),
+              TextButton(
+                onPressed: () async {
+                  await taskProvider.batchSetPriority(ids, 'high');
+                  if (!mounted) return;
+                  setState(() {
+                    _isSelectionMode = false;
+                    _selectedTaskIds.clear();
+                  });
+                },
+                child: const Text('!High', style: TextStyle(color: Colors.amberAccent, fontSize: 12)),
+              ),
+              TextButton(
+                onPressed: () async {
+                  await taskProvider.batchApplyTag(ids, 'work');
+                  if (!mounted) return;
+                  setState(() {
+                    _isSelectionMode = false;
+                    _selectedTaskIds.clear();
+                  });
+                },
+                child: const Text('#Tag', style: TextStyle(color: Colors.cyanAccent, fontSize: 12)),
+              ),
+              TextButton(
+                onPressed: () async {
+                  await taskProvider.batchCompleteTasks(ids);
+                  if (!mounted) return;
+                  setState(() {
+                    _isSelectionMode = false;
+                    _selectedTaskIds.clear();
+                  });
+                },
+                child: const Text('Complete', style: TextStyle(color: Colors.greenAccent, fontSize: 12)),
+              ),
+              TextButton(
+                onPressed: () async {
+                  await taskProvider.batchDeleteTasks(ids);
+                  if (!mounted) return;
+                  setState(() {
+                    _isSelectionMode = false;
+                    _selectedTaskIds.clear();
+                  });
+                },
+                child: const Text('Delete', style: TextStyle(color: Colors.redAccent, fontSize: 12)),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close_rounded, color: Colors.white70, size: 18),
+                onPressed: () => setState(() {
+                  _isSelectionMode = false;
+                  _selectedTaskIds.clear();
+                }),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWatchVitalsCard(bool isDark) {
+    VitalsProvider? vitalsProvider;
+    try {
+      vitalsProvider = context.watch<VitalsProvider>();
+    } catch (_) {
+      return const SizedBox.shrink();
+    }
+    final snap = vitalsProvider.snapshot;
+    final derived = vitalsProvider.derivedAnalytics;
+    final bpText = (snap.systolicBp != null || snap.diastolicBp != null)
+        ? 'SYS ${snap.systolicBp ?? '--'} • DIA ${snap.diastolicBp ?? '--'} mmHg'
+        : 'SYS -- • DIA -- mmHg';
+    final hrText = snap.latestHeartRate != null
+        ? '${snap.latestHeartRate!.round()} bpm'
+        : '-- bpm';
+    final stressSuffix = derived.stressLoadScore != null
+        ? '  •  Stress ${derived.stressLoadScore}'
+        : '';
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () {
+          Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const VitalsHealthPage()),
+          );
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: isDark ? const Color(0xFF1E293B) : Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: const Color(0xFF0EA5E9).withValues(alpha: 0.28),
+            ),
+          ),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0EA5E9).withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: const Icon(
+                  Icons.watch_rounded,
+                  color: Color(0xFF0EA5E9),
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Text(
+                          'Watch & Vitals',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF0EA5E9).withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              snap.isWatchSource
+                                  ? snap.connectedSourceName
+                                  : 'All Smartwatches',
+                              style: const TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF0284C7),
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${snap.steps} steps  •  HR $hrText  •  $bpText$stressSuffix',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: isDark ? Colors.white70 : Colors.black54,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right_rounded, size: 20),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHighAttentionDropOffCard(
+    TaskProvider taskProvider,
+    bool isDark,
+  ) {
+    final candidates = taskProvider.tasks
+        .where((t) => !t.isCompleted)
+        .take(12)
+        .toList();
+    if (candidates.isEmpty) return const SizedBox.shrink();
+
+    return FutureBuilder<List<({Task task, double risk})>>(
+      future: () async {
+        final now = DateTime.now();
+        final flagged = <({Task task, double risk})>[];
+        for (final t in candidates) {
+          final risk = await OnDeviceMlService.predictDropOffRisk(
+            AdherenceRiskInput(
+              hour: (t.scheduledTimeMinutes ?? (now.hour * 60)) ~/ 60,
+              dayOfWeek: now.weekday,
+              rollingCompletionRate: taskProvider.completionRate,
+              isHighPriority: (t.priority ?? '').toLowerCase() == 'high',
+              rolloverCount: t.rolloverCount,
+            ),
+          );
+          if (risk >= 0.68) {
+            flagged.add((task: t, risk: risk));
+          }
+        }
+        return flagged;
+      }(),
+      builder: (context, snapshot) {
+        final flagged = snapshot.data;
+        if (flagged == null || flagged.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        return Container(
+          margin: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: isDark ? const Color(0xFF28191C) : const Color(0xFFFEF2F2),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: const Color(0xFFEF4444).withValues(alpha: 0.35),
+            ),
+          ),
+          child: Row(
+            children: [
+              const Icon(Icons.auto_awesome_rounded, size: 18, color: Color(0xFFDC2626)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'High-Attention Items Today (${flagged.length}): ${flagged.take(2).map((e) => '${e.task.title} (${(e.risk * 100).round()}%)').join(', ')}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: isDark ? Colors.red.shade200 : const Color(0xFF991B1B),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildWaitingOnPrerequisiteSection(
+    TaskProvider taskProvider,
+    bool isDark,
+  ) {
+    final waiting = taskProvider.waitingOnPrerequisiteTasks();
+    if (waiting.isEmpty) return const SizedBox.shrink();
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isDark ? Colors.white12 : const Color(0xFFE2E8F0),
+        ),
+      ),
+      child: Column(
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () => setState(() => _waitingExpanded = !_waitingExpanded),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              child: Row(
+                children: [
+                  const Icon(Icons.hourglass_empty_rounded, size: 16, color: Color(0xFF64748B)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Waiting on Prerequisite (${waiting.length})',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: isDark ? Colors.white70 : const Color(0xFF475569),
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    _waitingExpanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                    size: 18,
+                    color: const Color(0xFF64748B),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_waitingExpanded)
+            ...waiting.map((t) => ItemWidget(item: t)),
+        ],
+      ),
+    );
+  }
+
   Widget _buildTabBar(TaskProvider taskProvider) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
@@ -1772,6 +2851,10 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
       return _buildEmptyState(filter, isSearching);
     }
 
+    if (_isDayFlowView) {
+      return _buildDayFlowTimelineList(taskProvider, filtered);
+    }
+
     // Grouping tasks efficiently
     final List<Task> oneTimeTasks = [];
     final List<Task> dailyTasks = [];
@@ -1868,6 +2951,10 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
                   key: ValueKey('task_${task.docId ?? task.title}'),
                   item: task,
                   searchQuery: taskProvider.searchQuery,
+                  isSelectionMode: _isSelectionMode,
+                  isSelected: task.docId != null && _selectedTaskIds.contains(task.docId),
+                  onToggleSelect: () => _toggleTaskSelection(task.docId),
+                  onLongPressSelect: () => _enterSelectionMode(task.docId),
                   onEditDone: () async {
                     if (authProvider.user != null) {
                       await taskProvider.fetchTasks(authProvider.user!, showLoading: false);
@@ -1893,6 +2980,21 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
     final medProvider = context.watch<MedicationProvider>();
     final circleProvider = context.watch<CareCircleProvider>();
     final user = authProvider.user;
+
+    if (taskProvider.recentlyUnblockedTasks.isNotEmpty) {
+      final unblockedNames =
+          taskProvider.recentlyUnblockedTasks.map((t) => t.title).join(', ');
+      taskProvider.clearRecentlyUnblockedTasks();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Unlocked & promoted to Today: $unblockedNames'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      });
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -1961,11 +3063,21 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
                           _buildMissedDoseAlertBanner(circleProvider),
                           _buildHabitStackPromptBanner(taskProvider, medProvider),
                           _buildSummaryHeroCard(taskProvider, medProvider),
+                          _buildWatchVitalsCard(Theme.of(context).brightness == Brightness.dark),
                           _buildDueNextQuickLogCard(medProvider),
+                          ...medProvider
+                              .lowStockMedications()
+                              .map((f) => RefillDueAlertCard(forecast: f)),
                           _buildSmartInsightBanner(medProvider),
+                          _buildHighAttentionDropOffCard(taskProvider, Theme.of(context).brightness == Brightness.dark),
+                          _buildMorningRolloverBanner(taskProvider, Theme.of(context).brightness == Brightness.dark),
+                          _buildWaitingOnPrerequisiteSection(taskProvider, Theme.of(context).brightness == Brightness.dark),
                           _buildInlineQuickAddBar(taskProvider, Theme.of(context).brightness == Brightness.dark),
                           const NativeAdCardWidget(variant: NativeCardVariant.compact),
                           _buildSearchBar(),
+                          _buildSevenDayWorkloadStrip(taskProvider, Theme.of(context).brightness == Brightness.dark),
+                          _buildSmartFilterChips(taskProvider, Theme.of(context).brightness == Brightness.dark),
+                          _buildDayFlowToggleAndFocusLoad(taskProvider, Theme.of(context).brightness == Brightness.dark),
                           _buildTabBar(taskProvider),
                         ],
                       ),
@@ -1982,7 +3094,7 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
                     ],
                   ),
                 ),
-      floatingActionButton: user == null
+      floatingActionButton: user == null || _isSelectionMode
           ? null
           : FloatingActionButton.extended(
               heroTag: 'home_add_fab',
@@ -1990,7 +3102,9 @@ class _MyHomeState extends State<MyHome> with SingleTickerProviderStateMixin {
               icon: const Icon(Icons.add),
               label: const Text("Add"),
             ),
-      bottomNavigationBar: widget.isInsideNavShell ? null : const AdBannerWidget(),
+      bottomNavigationBar: _isSelectionMode
+          ? _buildBatchSelectionBar(taskProvider, Theme.of(context).brightness == Brightness.dark)
+          : (widget.isInsideNavShell ? null : const AdBannerWidget()),
     );
   }
 }

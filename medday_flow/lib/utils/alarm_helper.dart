@@ -48,6 +48,38 @@ class NativeAlarmHelper {
   static Stream<Map<String, dynamic>> get actionStream =>
       _actionStreamController.stream;
 
+  static const String prefsKeySmartwatchCompactAlerts =
+      'smartwatchCompactAlerts';
+
+  /// Formats a medication notification title. When [compact] is true, formats
+  /// concisely as `💊 <MedName> • <Dosage> <Unit>` capped at 36 characters so
+  /// small smartwatch displays (Da Fit / CO-FIT) never truncate the dosage.
+  static String formatMedicationNotificationTitle({
+    required String medicationName,
+    required double dosage,
+    required String unit,
+    bool compact = false,
+  }) {
+    if (!compact) {
+      return '💊 Time for $medicationName';
+    }
+    final dosageStr = dosage == dosage.roundToDouble()
+        ? dosage.toInt().toString()
+        : dosage.toString();
+    final suffix = ' • $dosageStr $unit';
+    const prefix = '💊 ';
+    const maxLen = 36;
+    final cleanName = medicationName.trim();
+    final full = '$prefix$cleanName$suffix';
+    if (full.length <= maxLen) return full;
+
+    final availableForName = maxLen - prefix.length - suffix.length - 1;
+    if (availableForName <= 1) {
+      return full.substring(0, maxLen);
+    }
+    return '$prefix${cleanName.substring(0, availableForName)}…$suffix';
+  }
+
   static Future<void> initialize() async {
     try {
       if (Platform.isAndroid || Platform.isIOS) {

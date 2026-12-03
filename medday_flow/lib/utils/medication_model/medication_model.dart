@@ -21,6 +21,14 @@ class Medication {
   final String? linkedTaskTitle;
   final int triggerOffsetMinutes;
 
+  // Pharmacy & Refill Forecaster fields
+  final double? currentSupply;
+  final int? remainingRefills;
+  final String? rxNumber;
+  final String? pharmacyName;
+  final String? pharmacyPhone;
+  final DateTime? prescriptionExpiryDate;
+
   Medication({
     String? medicationId,
     required this.name,
@@ -38,6 +46,12 @@ class Medication {
     this.linkedTaskId,
     this.linkedTaskTitle,
     this.triggerOffsetMinutes = 0,
+    this.currentSupply,
+    this.remainingRefills,
+    this.rxNumber,
+    this.pharmacyName,
+    this.pharmacyPhone,
+    this.prescriptionExpiryDate,
   })  : medicationId =
             medicationId ?? 'med_${DateTime.now().millisecondsSinceEpoch}',
         createdAt = createdAt ?? DateTime.now();
@@ -61,6 +75,12 @@ class Medication {
     String? linkedTaskId,
     String? linkedTaskTitle,
     int? triggerOffsetMinutes,
+    double? currentSupply,
+    int? remainingRefills,
+    String? rxNumber,
+    String? pharmacyName,
+    String? pharmacyPhone,
+    DateTime? prescriptionExpiryDate,
   }) {
     return Medication(
       medicationId: medicationId ?? this.medicationId,
@@ -79,6 +99,13 @@ class Medication {
       linkedTaskId: linkedTaskId ?? this.linkedTaskId,
       linkedTaskTitle: linkedTaskTitle ?? this.linkedTaskTitle,
       triggerOffsetMinutes: triggerOffsetMinutes ?? this.triggerOffsetMinutes,
+      currentSupply: currentSupply ?? this.currentSupply,
+      remainingRefills: remainingRefills ?? this.remainingRefills,
+      rxNumber: rxNumber ?? this.rxNumber,
+      pharmacyName: pharmacyName ?? this.pharmacyName,
+      pharmacyPhone: pharmacyPhone ?? this.pharmacyPhone,
+      prescriptionExpiryDate:
+          prescriptionExpiryDate ?? this.prescriptionExpiryDate,
     );
   }
 
@@ -100,6 +127,14 @@ class Medication {
       'linkedTaskId': linkedTaskId,
       'linkedTaskTitle': linkedTaskTitle,
       'triggerOffsetMinutes': triggerOffsetMinutes,
+      if (currentSupply != null) 'currentSupply': currentSupply,
+      if (remainingRefills != null) 'remainingRefills': remainingRefills,
+      if (rxNumber != null) 'rxNumber': rxNumber,
+      if (pharmacyName != null) 'pharmacyName': pharmacyName,
+      if (pharmacyPhone != null) 'pharmacyPhone': pharmacyPhone,
+      if (prescriptionExpiryDate != null)
+        'prescriptionExpiryDate':
+            Timestamp.fromDate(prescriptionExpiryDate!.toUtc()),
     };
   }
 
@@ -109,6 +144,14 @@ class Medication {
       if (value is Timestamp) return value.toDate();
       if (value is String) return DateTime.tryParse(value) ?? DateTime.now();
       return DateTime.now();
+    }
+
+    DateTime? parseOptionalDate(dynamic value) {
+      if (value == null) return null;
+      if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
+      if (value is Timestamp) return value.toDate();
+      if (value is String) return DateTime.tryParse(value);
+      return null;
     }
 
     return Medication(
@@ -131,6 +174,12 @@ class Medication {
       linkedTaskId: map['linkedTaskId'] as String?,
       linkedTaskTitle: map['linkedTaskTitle'] as String?,
       triggerOffsetMinutes: (map['triggerOffsetMinutes'] as num?)?.toInt() ?? 0,
+      currentSupply: (map['currentSupply'] as num?)?.toDouble(),
+      remainingRefills: (map['remainingRefills'] as num?)?.toInt(),
+      rxNumber: map['rxNumber'] as String?,
+      pharmacyName: map['pharmacyName'] as String?,
+      pharmacyPhone: map['pharmacyPhone'] as String?,
+      prescriptionExpiryDate: parseOptionalDate(map['prescriptionExpiryDate']),
     );
   }
 
